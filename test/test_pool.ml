@@ -66,8 +66,7 @@ let test_not_reused () =
   send closing;
   Alcotest.(check int) "Connection: close is honoured" 4 (connections ())
 
-let read_request flow =
-  let r = Eio.Buf_read.of_flow ~max_size:1_000_000 flow in
+let read_request_from r =
   let rec headers len =
     match Eio.Buf_read.line r with
     | "" -> len
@@ -78,6 +77,8 @@ let read_request flow =
   in
   let len = headers 0 in
   Yojson.Safe.from_string (Eio.Buf_read.take len r)
+
+let read_request flow = read_request_from (Eio.Buf_read.of_flow ~max_size:1_000_000 flow)
 
 let test_stale_connection () =
   Eio_main.run @@ fun env ->
@@ -105,7 +106,68 @@ let test_stale_connection () =
   send c;
   Alcotest.(check int) "retried on a new connection" 2 !accepted
 
+(* A stream that ends (terminal task) well before its body does: the rest
+   is drained in the background and the connection reused. The large
+   header grows cohttp-eio's read buffer so that body chunks exceed the
+   drain buffer, as they can on a real socket. *)
+let test_drain_large_remainder () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.mono_clock env and net = Memory_net.create () in
+  Eio.Switch.run @@ fun sw ->
+  let socket, port = Test_http.listen ~sw net in
+  let accepted = ref 0 and served = ref 0 in
+  let padding = String.make 50_000 'x' in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      let rec loop () =
+        Eio.Switch.run (fun sw ->
+            let flow, _ = Eio.Net.accept ~sw socket in
+            incr accepted;
+            let r = Eio.Buf_read.of_flow ~max_size:1_000_000 flow in
+            let rec serve () =
+              let j = read_request_from r in
+              let str k = Yojson.Safe.Util.(to_string (member k j)) in
+              let id = str "id" in
+              incr served;
+              let task state = `Assoc [ ("task", Test_http.task_json "t-1" state) ] in
+              let response =
+                match str "method" with
+                | "SendStreamingMessage" ->
+                    let body =
+                      Mock.sse_data (Mock.result_envelope ~id (task "COMPLETED"))
+                      ^ ": " ^ padding ^ "\n\n"
+                    in
+                    Printf.sprintf
+                      "HTTP/1.1 200 OK\r\nx-padding: %s\r\ncontent-type: text/event-stream\r\ncontent-length: %d\r\n\r\n%s"
+                      (String.make 40_000 'p') (String.length body) body
+                | _ ->
+                    let body = Mock.result_envelope ~id (Test_http.task_json "t-1" "WORKING") in
+                    Printf.sprintf
+                      "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n%s"
+                      (String.length body) body
+              in
+              (* One write, so that reads are not cut at 4 KiB. *)
+              Eio.Flow.write flow [ Cstruct.of_string response ];
+              serve ()
+            in
+            try serve () with End_of_file | Eio.Io _ -> ());
+        loop ()
+      in
+      loop ());
+  let transport = Transport.pooled ~sw ~clock net in
+  let c = create ~clock ~transport (Uri.of_string (Printf.sprintf "http://127.0.0.1:%d/rpc" port)) in
+  (match send_streaming_message c (Message.user_text "go") with
+   | Ok (Outcome.Completed _) -> ()
+   | Ok _ -> Alcotest.fail "expected Completed"
+   | Error e -> Alcotest.fail (Error.to_string e));
+  Eio.Time.Mono.sleep clock 0.05;
+  (match get_task c "t-1" with
+   | Ok t -> Alcotest.(check bool) "next response intact" true (Task.state t = Task_state.Working)
+   | Error e -> Alcotest.fail (Error.to_string e));
+  Alcotest.(check int) "served" 2 !served;
+  Alcotest.(check int) "drained and reused" 1 !accepted
+
 let tests =
   [ ("keep-alive reuse", `Quick, test_reuse);
     ("connections that are not reused", `Quick, test_not_reused);
-    ("stale pooled connection", `Quick, test_stale_connection) ]
+    ("stale pooled connection", `Quick, test_stale_connection);
+    ("drain a large remainder", `Quick, test_drain_large_remainder) ]

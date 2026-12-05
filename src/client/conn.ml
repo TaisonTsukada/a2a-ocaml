@@ -72,17 +72,36 @@ let create ?(auth = Auth.none) ?(headers = []) ?tenant ?(extensions = [])
 let endpoint t = t.endpoint
 let agent_card t = t.card
 let with_agent_card t card = { t with card = Some card }
+let with_headers t headers = { t with headers = t.headers @ headers }
 let protocol t = t.wire.protocol
 let version t = Protocol.version (protocol t)
 let binding t = Protocol.binding (protocol t)
 
 let redact_uri u = Uri.with_query (Uri.with_userinfo u None) [] |> Uri.to_string
 
+(* cohttp-eio (6.x, Client) reports these two with [Failure] and no
+   other way to tell them apart; [Transport.pooled] reuses the first.
+   Eio < 1.4 returns no address instead of raising
+   [Address_lookup_failed]. *)
+let cohttp_unresolved = "failed to resolve hostname"
+let cohttp_closed = "connection closed by peer"
+
+let classify : exn -> Error.Transport_failure.t = function
+  | Eio.Io (Eio.Net.E (Connection_failure _), _) -> Connect_failed
+  | Eio.Io (Eio.Net.E (Address_lookup_failed _), _) -> Name_resolution_failed
+  | Failure m when m = cohttp_unresolved -> Name_resolution_failed
+  | Eio.Io (Eio.Net.E (Connection_reset _), _) | End_of_file -> Connection_lost
+  | Failure m when m = cohttp_closed -> Connection_lost
+  | _ -> Other
+
 let guard what f =
   match f () with
   | v -> Ok v
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-  | exception e -> Error (Error.Transport_error (what ^ ": " ^ Printexc.to_string e))
+  | exception e ->
+      Error
+        (Error.Transport_error
+           { failure = classify e; message = what ^ ": " ^ Printexc.to_string e; exn = e })
 
 let with_timeout clock secs what f =
   match secs with
@@ -93,6 +112,10 @@ let with_timeout clock secs what f =
       | Ok r -> r
       | Error `Timeout -> Error (Error.Timeout (Printf.sprintf "%s (%gs)" what s)))
 
+(* At least half of cohttp's largest body chunk (32 KiB). cohttp-eio
+   6.3.0's body reader copies from the start of a chunk instead of the
+   current position when a read starts inside a chunk and does not reach
+   its end; with this size, only a chunk's first read can stop short. *)
 let read_buffer_size = 16 * 1024
 
 let read_all ~limit (body : Eio.Flow.source_ty Eio.Resource.t) =

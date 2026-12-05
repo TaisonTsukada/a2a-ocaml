@@ -78,6 +78,9 @@ type idle = { conn : connection; since : Mtime.t }
 let drain_grace = 0.1
 let drain_limit = 64 * 1024
 
+(* Small reads are fine here even with cohttp-eio 6.3.0's body reader,
+   which can copy the wrong bytes (see [Conn.read_buffer_size]) but always
+   consumes the right number of them: drained bytes are discarded. *)
 let drain clock body =
   let cs = Cstruct.create 4096 in
   let rec loop budget =
@@ -147,7 +150,7 @@ let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.
     let addr =
       match Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host with
       | a :: _ -> a
-      | [] -> failwith ("cannot resolve host " ^ host)
+      | [] -> failwith "failed to resolve hostname"  (* as cohttp-eio's client *)
     in
     let socket = (Eio.Net.connect ~sw:pool_sw net addr :> connection) in
     match (scheme, https) with

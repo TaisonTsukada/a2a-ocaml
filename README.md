@@ -289,6 +289,7 @@ A2a_client.create ~clock ~transport
 ```
 
 - `Auth.dynamic` runs before every request, so it can refresh OAuth tokens.
+- `with_headers client hs` is the same client sending `hs` as well, e.g. a user id or `traceparent` per incoming request. It allocates nothing but a record and keeps the client's Agent Card and protocol.
 - Every request carries the client's protocol version in `A2A-Version` (`1.0` or `0.3`).
 
 ### HTTPS
@@ -373,7 +374,7 @@ Every operation returns `(_, A2a_client.Error.t) result`. The only exception tha
 | --- | --- |
 | `Rpc_error { code; message; details }` | The agent returned an A2A error: a JSON-RPC error, or with REST a `google.rpc.Status`. `code` is a variant such as `Task_not_found`, `Task_not_cancelable` or `Version_not_supported`, or one of the standard JSON-RPC codes; a REST error with an unknown `reason` is `Other status`. `Error.error_info` extracts a `google.rpc.ErrorInfo` detail |
 | `Http_error { status; body }` | Non-2xx HTTP status that is not an A2A error. `body` is an excerpt of up to 1 KiB |
-| `Transport_error msg` | Connection, DNS, reset or TLS failure |
+| `Transport_error { failure; message; exn }` | A network failure. `failure` tells which: `Connect_failed` (refused or connect timeout; the request was not sent), `Name_resolution_failed`, `Connection_lost` (reset or closed during the exchange; the agent may have processed the request) or `Other` (e.g. TLS). `exn` is the exception the transport raised, e.g. to match your TLS library's |
 | `Timeout what` | `timeout` or `stream_idle_timeout` elapsed |
 | `Invalid_response msg` | Bad JSON, a JSON-RPC envelope violation, a schema violation (for example `at $.result.task.status.state: unknown TaskState "done"`) or an oversized body |
 | `Stream_ended { last_task }` | The stream closed before the task settled |

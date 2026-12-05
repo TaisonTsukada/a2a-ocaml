@@ -149,6 +149,13 @@ val with_agent_card : t -> Agent_card.t -> t
 (** The same client, checking capabilities against another card, e.g. the
     one from {!get_extended_agent_card}. *)
 
+val with_headers : t -> (string * string) list -> t
+(** The same client, sending [headers] on every request in addition to
+    its own, e.g. a user id or a [traceparent] for one incoming request:
+    [send_message (with_headers client [ ("traceparent", tp) ]) msg]. The
+    client is a plain value: this allocates no connection, and [client]
+    itself is unchanged. *)
+
 val protocol : t -> Protocol.t
 (** The protocol version and binding this client speaks. *)
 

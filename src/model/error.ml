@@ -84,6 +84,27 @@ module Code = struct
   let to_reason c = List.assoc_opt c reasons
 end
 
+(** What kind of network failure a [Transport_error] is. *)
+module Transport_failure = struct
+  type t =
+    | Connect_failed
+        (** No connection could be made (refused, or connecting timed out):
+            the request was not sent. *)
+    | Name_resolution_failed  (** The host name did not resolve. *)
+    | Connection_lost
+        (** The connection was reset or closed during the exchange: the
+            agent may have received and processed the request. *)
+    | Other
+        (** Anything else, e.g. a TLS failure raised by the [~https]
+            wrapper: see the [exn]. *)
+
+  let to_string = function
+    | Connect_failed -> "connect failed"
+    | Name_resolution_failed -> "name resolution failed"
+    | Connection_lost -> "connection lost"
+    | Other -> "other"
+end
+
 type error_info = {
   reason : string;
   domain : string;
@@ -99,7 +120,9 @@ type rpc_error = {
 type t =
   | Rpc_error of rpc_error
   | Http_error of { status : int; body : string }
-  | Transport_error of string
+  | Transport_error of { failure : Transport_failure.t; message : string; exn : exn }
+      (** [message] says what failed; [exn] is the exception the transport
+          raised. *)
   | Timeout of string
   | Invalid_response of string
   | Stream_ended of { last_task : Types.Task.t option }
@@ -128,7 +151,7 @@ let pp ppf = function
       Format.fprintf ppf "%s (%d): %s" (Code.to_string code) (Code.to_int code) message
   | Http_error { status; body } ->
       Format.fprintf ppf "HTTP %d%s" status (if body = "" then "" else ": " ^ body)
-  | Transport_error msg -> Format.fprintf ppf "transport error: %s" msg
+  | Transport_error { message; _ } -> Format.fprintf ppf "transport error: %s" message
   | Timeout what -> Format.fprintf ppf "timeout: %s" what
   | Invalid_response msg -> Format.fprintf ppf "invalid response: %s" msg
   | Stream_ended { last_task } ->

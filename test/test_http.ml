@@ -126,8 +126,8 @@ let test_https_without_tls () =
       (Uri.of_string "https://user:SECRET@agent.invalid/rpc?token=SECRET")
   in
   match send_text client "x" with
-  | Error (Error.Transport_error msg as e) ->
-      Alcotest.(check bool) "explains" true (Test_codec.contains ~sub:"TLS" msg);
+  | Error (Error.Transport_error { message; failure = Other; _ } as e) ->
+      Alcotest.(check bool) "explains" true (Test_codec.contains ~sub:"TLS" message);
       Alcotest.(check bool) "no credentials in error" false
         (Test_codec.contains ~sub:"SECRET" (Error.to_string e))
   | _ -> Alcotest.fail "expected Transport_error"

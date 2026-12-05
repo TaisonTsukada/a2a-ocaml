@@ -69,6 +69,13 @@ let error w ~status code message : Yojson.Safe.t =
 (* The body of a response, as the client will read it. *)
 type chunk = Data of string | Pause of float | Break | Stall
 
+type Eio.Exn.Backend.t += Scripted of string
+
+let () =
+  Eio.Exn.Backend.register_pp (fun ppf -> function
+    | Scripted what -> Format.fprintf ppf "%s" what; true
+    | _ -> false)
+
 module Body = struct
   type t = { mutable chunks : chunk list; mutable pending : string; clock : Eio.Time.Mono.ty Eio.Resource.t }
 
@@ -93,7 +100,7 @@ module Body = struct
           | Pause d ->
               Eio.Time.Mono.sleep t.clock d;
               single_read t buf
-          | Break -> failwith "connection reset (A2a_client_testing.Step.drop)"
+          | Break -> raise (Eio.Net.err (Connection_reset (Scripted "A2a_client_testing.Step.drop")))
           | Stall -> Eio.Fiber.await_cancel ())
 end
 
@@ -160,7 +167,8 @@ let transport a : Transport.t =
   if reply.delay > 0. then Eio.Time.Mono.sleep a.clock reply.delay;
   let id = Option.value (member "id" (request_json req)) ~default:`Null in
   match reply.respond { codec = a.codec; binding = a.binding; id } with
-  | None -> failwith "connection refused (A2a_client_testing.Reply.refuse)"
+  | None ->
+      raise (Eio.Net.err (Connection_failure (Refused (Scripted "A2a_client_testing.Reply.refuse"))))
   | Some r ->
       { Transport.status = r.status;
         headers = [ ("content-type", r.content_type) ];
