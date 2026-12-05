@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 
 - `with_headers client headers`: the same client, sending `headers` on
   every request in addition to its own, e.g. a user id or a
