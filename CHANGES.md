@@ -1,3 +1,22 @@
+## Unreleased
+
+- `with_headers client headers`: the same client, sending `headers` on
+  every request in addition to its own, e.g. a user id or a
+  `traceparent` per incoming request, without recreating the client (and
+  re-fetching the Agent Card after `connect`).
+- `A2a_client_testing`: `Reply.refuse` and `Step.drop` raise Eio's
+  network errors, so they surface as `Connect_failed` and
+  `Connection_lost`.
+
+Breaking change:
+
+- `Error.Transport_error` carries `{ failure; message; exn }` instead of
+  a string. `failure : Error.Transport_failure.t` is `Connect_failed`
+  (the request was not sent), `Name_resolution_failed`,
+  `Connection_lost` (the agent may have processed the request) or
+  `Other`; `exn` is the exception the transport raised. Patterns
+  `Transport_error msg` become `Transport_error { message = msg; _ }`.
+
 ## 0.3.0
 
 - Pull-based streaming: `open_streaming_message` and

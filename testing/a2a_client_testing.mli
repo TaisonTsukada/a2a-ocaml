@@ -36,7 +36,9 @@ module Step : sig
   (** Pause for that many seconds of the clock given to {!val-agent}. *)
 
   val drop : t
-  (** The connection breaks: reading fails with an exception. *)
+  (** The connection breaks: reading fails with [Eio.Net.E
+      (Connection_reset _)], a [Transport_error] with failure
+      [Connection_lost]. *)
 
   val hang : t
   (** Nothing more arrives, until the reader is cancelled. *)
@@ -66,8 +68,9 @@ module Reply : sig
       Default content type [text/plain]. *)
 
   val refuse : t
-  (** No response: the transport raises, as when a connection is
-      refused. *)
+  (** No response: the transport raises [Eio.Net.E (Connection_failure
+      _)], as when a connection is refused: a [Transport_error] with
+      failure [Connect_failed]. *)
 
   val after : float -> t -> t
   (** The same reply, sent after that many seconds. *)

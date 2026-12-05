@@ -143,15 +143,36 @@ let test_invalid_responses () =
 
 let test_transport_failure () =
   run @@ fun clock ->
-  let transport : Transport.t = fun ~sw:_ _ -> failwith "connection refused" in
-  let client = create ~clock ~transport endpoint in
-  send_text client "x" |> expect_error "refused" (function Error.Transport_error _ -> true | _ -> false);
-  let transport, rec_ =
-    Mock.transport ~clock (fun _ -> Mock.reply [ Mock.Chunk "{\"jsonrpc\""; Mock.Raise (Failure "reset") ])
+  let failure_on_connect name exn expected =
+    let transport : Transport.t = fun ~sw:_ _ -> raise exn in
+    match send_text (create ~clock ~transport endpoint) "x" with
+    | Error (Error.Transport_error { failure; exn = e; message }) ->
+        Alcotest.(check string) name
+          (Error.Transport_failure.to_string expected)
+          (Error.Transport_failure.to_string failure);
+        Alcotest.(check bool) (name ^ ": original exception") true (e == exn);
+        Alcotest.(check bool) (name ^ ": message") true (message <> "")
+    | r -> expect_error name (fun _ -> false) r
   in
-  let client = create ~clock ~transport endpoint in
-  send_text client "x" |> expect_error "reset" (function Error.Transport_error _ -> true | _ -> false);
-  Alcotest.(check int) "released" 1 rec_.released
+  let backend = Memory_net.Memory_net "test" in
+  failure_on_connect "refused" (Eio.Net.err (Connection_failure (Refused backend))) Connect_failed;
+  failure_on_connect "connect timeout" (Eio.Net.err (Connection_failure Timeout)) Connect_failed;
+  failure_on_connect "DNS (cohttp-eio)" (Failure "failed to resolve hostname") Name_resolution_failed;
+  failure_on_connect "EOF before headers (cohttp-eio)" (Failure "connection closed by peer")
+    Connection_lost;
+  failure_on_connect "anything else" (Failure "TLS handshake failed") Other;
+  let reset_while_reading exn expected =
+    let transport, rec_ =
+      Mock.transport ~clock (fun _ -> Mock.reply [ Mock.Chunk "{\"jsonrpc\""; Mock.Raise exn ])
+    in
+    send_text (create ~clock ~transport endpoint) "x"
+    |> expect_error "reset" (function
+         | Error.Transport_error { failure; _ } -> failure = expected
+         | _ -> false);
+    Alcotest.(check int) "released" 1 rec_.released
+  in
+  reset_while_reading (Memory_net.reset "reset") Connection_lost;
+  reset_while_reading (Failure "reset") Other
 
 let test_timeout () =
   run @@ fun clock ->
@@ -537,6 +558,43 @@ let test_streaming_capability_check () =
   |> expect_error "capability" (function Error.Unsupported_capability _ -> true | _ -> false);
   Alcotest.(check int) "nothing sent" 0 (List.length rec_.requests)
 
+let test_with_headers () =
+  run @@ fun clock ->
+  let transport, rec_ =
+    Mock.transport ~clock (fun req ->
+        let id = Mock.request_id req in
+        if meth req = "SendStreamingMessage" then
+          Mock.sse_reply (List.map (fun e -> Mock.Chunk e) (stream_events ~id))
+        else
+          Mock.json_reply (Mock.result_envelope ~id (`Assoc [ ("task", task_json "t-1" "COMPLETED") ])))
+  in
+  let base =
+    create ~clock ~transport ~auth:(Auth.bearer "tok") ~headers:[ ("X-Source", "svc") ] endpoint
+  in
+  let user = with_headers base [ ("X-User-Id", "42"); ("traceparent", "00-abc-def-01") ] in
+  let check name ~user_id =
+    let req = List.hd rec_.requests in
+    Alcotest.(check (option string)) (name ^ ": X-User-Id") user_id (header "x-user-id" req);
+    Alcotest.(check (option string)) (name ^ ": client headers kept") (Some "svc") (header "x-source" req);
+    Alcotest.(check (option string)) (name ^ ": auth kept") (Some "Bearer tok") (header "authorization" req)
+  in
+  ignore (send_text user "x");
+  check "unary" ~user_id:(Some "42");
+  Alcotest.(check (option string)) "traceparent" (Some "00-abc-def-01")
+    (header "traceparent" (List.hd rec_.requests));
+  ignore (send_streaming_message user (Message.user_text "x"));
+  check "streaming" ~user_id:(Some "42");
+  (Eio.Switch.run @@ fun sw ->
+   match open_streaming_message user ~sw (Message.user_text "x") with
+   | Ok s -> Event_stream.close s
+   | Error e -> Alcotest.fail (Error.to_string e));
+  check "pull streaming" ~user_id:(Some "42");
+  ignore (send_text base "x");
+  check "original client unchanged" ~user_id:None;
+  ignore (send_text (with_headers user [ ("X-Extra", "1") ]) "x");
+  check "stacked" ~user_id:(Some "42");
+  Alcotest.(check (option string)) "stacked: new header" (Some "1") (header "x-extra" (List.hd rec_.requests))
+
 let test_subscribe_to_task () =
   run @@ fun clock ->
   let transport, rec_ =
@@ -598,6 +656,7 @@ let tests =
     ("HTTP error", `Quick, test_http_error);
     ("invalid responses", `Quick, test_invalid_responses);
     ("transport failure", `Quick, test_transport_failure);
+    ("with_headers", `Quick, test_with_headers);
     ("timeout", `Quick, test_timeout);
     ("no secrets in logs", `Quick, test_no_secrets_in_logs);
     ("GetTask", `Quick, test_get_task);
