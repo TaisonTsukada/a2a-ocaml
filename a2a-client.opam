@@ -15,7 +15,7 @@ bug-reports: "https://github.com/TaisonTsukada/a2a-ocaml/issues"
 depends: [
   "dune" {>= "3.0"}
   "ocaml" {>= "5.1"}
-  "eio" {>= "1.0"}
+  "eio" {>= "1.6"}
   "cstruct" {>= "6.0"}
   "cohttp-eio" {>= "6.2.1"}
   "cohttp" {>= "6.2.1"}

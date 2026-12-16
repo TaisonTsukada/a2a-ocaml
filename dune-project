@@ -25,7 +25,7 @@
  (tags (a2a agent2agent agents ai json-rpc rest sse eio))
  (depends
   (ocaml (>= 5.1))
-  (eio (>= 1.0))
+  (eio (>= 1.6))
   (cstruct (>= 6.0))
   (cohttp-eio (>= 6.2.1))
   (cohttp (>= 6.2.1))
