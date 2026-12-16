@@ -1,3 +1,9 @@
+## Unreleased
+
+- Require `eio >= 1.6`. The test suite's in-memory network implements
+  the `Eio.Net` interface of 1.5 (`connect ~bind_to ~options`), and
+  opam-repository's CI fails below 1.6.
+
 ## 0.4.0
 
 - `with_headers client headers`: the same client, sending `headers` on
