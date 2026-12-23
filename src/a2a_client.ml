@@ -10,3 +10,5 @@ module Transport = Transport
 module Lifecycle = Lifecycle
 module Outcome = Lifecycle.Outcome
 include Client
+include Entry
+module Conversation = Conversation

@@ -38,7 +38,7 @@ let test_routes () =
   let path () = Uri.path (last ()).uri in
   let query () = Uri.query (last ()).uri in
   (match ok "send" (send_text client "hi") with
-   | Task t -> Alcotest.(check string) "task" "t/1" t.id
+   | Task t -> Alcotest.(check string) "task" "t/1" (Task_id.to_string t.id)
    | Message _ -> Alcotest.fail "expected task");
   Alcotest.(check string) "tenant prefix" "/a2a/rest/acme/message:send" (path ());
   Alcotest.(check (option string)) "content type" (Some "application/a2a+json")
@@ -49,7 +49,7 @@ let test_routes () =
   let client = rest_client ~clock transport in
   ignore (ok "send" (send_text client "hi"));
   Alcotest.(check string) "no tenant" "/a2a/rest/message:send" (path ());
-  ignore (ok "get" (get_task client ~history_length:3 "t/1"));
+  ignore (ok "get" (get_task client ~history_length:3 (Task_id.of_string "t/1")));
   Alcotest.(check bool) "GET" true ((last ()).meth = `GET);
   Alcotest.(check string) "id in path, escaped" "/a2a/rest/tasks/t%2F1" (Uri.path (last ()).uri);
   Alcotest.(check (list (pair string (list string)))) "query" [ ("historyLength", [ "3" ]) ] (query ());
@@ -59,10 +59,10 @@ let test_routes () =
   Alcotest.(check (list (pair string (list string)))) "list query"
     [ ("status", [ "TASK_STATE_WORKING" ]); ("pageSize", [ "5" ]); ("includeArtifacts", [ "false" ]) ]
     (query ());
-  ignore (ok "cancel" (cancel_task client "t/1"));
+  ignore (ok "cancel" (cancel_task client (Task_id.of_string "t/1")));
   Alcotest.(check string) "cancel" "/a2a/rest/tasks/t%2F1:cancel" (Uri.path (last ()).uri);
   Alcotest.(check bool) "POST" true ((last ()).meth = `POST);
-  ok "delete" (delete_task_push_notification_config client ~task_id:"t/1" "c 1");
+  ok "delete" (Push_notification.delete client ~task_id:(Task_id.of_string "t/1") "c 1");
   Alcotest.(check bool) "DELETE" true ((last ()).meth = `DELETE);
   Alcotest.(check string) "push config path" "/a2a/rest/tasks/t%2F1/pushNotificationConfigs/c%201"
     (Uri.path (last ()).uri);
@@ -79,20 +79,20 @@ let test_errors () =
         | _ -> Mock.json_reply ~status:502 "<html>bad gateway</html>")
   in
   let client = rest_client ~clock transport in
-  (match get_task client "missing" with
+  (match get_task client (Task_id.of_string "missing") with
    | Error (Error.Rpc_error { code = Task_not_found; message; details }) ->
        Alcotest.(check string) "message" "no such task" message;
        Alcotest.(check bool) "details kept" true (details <> [])
    | r -> Alcotest.failf "expected Task_not_found, got %s" (match r with Ok _ -> "Ok" | Error e -> Error.to_string e));
-  cancel_task client "done"
+  cancel_task client (Task_id.of_string "done")
   |> expect_error "not cancelable" (function
        | Error.Rpc_error { code = Task_not_cancelable; _ } -> true
        | _ -> false);
-  get_task client "odd"
+  get_task client (Task_id.of_string "odd")
   |> expect_error "unknown reason" (function
        | Error.Rpc_error { code = Other 400; _ } -> true
        | _ -> false);
-  get_task client "x"
+  get_task client (Task_id.of_string "x")
   |> expect_error "not an A2A error" (function
        | Error.Http_error { status = 502; body } -> body = "<html>bad gateway</html>"
        | _ -> false)
@@ -130,11 +130,11 @@ let test_streaming () =
   in
   let client = rest_client ~clock transport in
   (match send_streaming_message client (Message.user_text "go") with
-   | Ok (Outcome.Completed t) -> Alcotest.(check string) "task" "t-1" t.id
+   | Ok (Outcome.Completed t) -> Alcotest.(check string) "task" "t-1" (Task_id.to_string t.id)
    | _ -> Alcotest.fail "expected Completed");
   let req = List.hd rec_.requests in
   Alcotest.(check (option string)) "accept" (Some "text/event-stream") (header "accept" req);
-  subscribe_to_task client "t-1"
+  subscribe_to_task client (Task_id.of_string "t-1")
   |> expect_error "error event" (function
        | Error.Rpc_error { code = Unsupported_operation; message = "terminal"; _ } -> true
        | _ -> false);

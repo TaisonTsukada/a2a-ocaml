@@ -15,7 +15,7 @@ let describe = function
   | Outcome.Message m -> "message: " ^ Message.text m
   | o -> (
       match Outcome.task o with
-      | Some t -> Printf.sprintf "task %s %s" t.id (Task_state.to_string t.status.state)
+      | Some t -> Printf.sprintf "task %s %s" (Task_id.to_string t.id) (Task_state.to_string t.status.state)
       | None -> "?")
 
 let finish () =

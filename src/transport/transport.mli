@@ -29,10 +29,17 @@ val media_type : (string * string) list -> string option
 type connection = [ Eio.Flow.two_way_ty | Eio.Resource.close_ty ] Eio.Resource.t
 
 type https = Uri.t -> connection -> connection
-(** Wraps a TCP connection in TLS for the given URL, e.g. with [tls-eio]. *)
+(** Wraps a TCP connection in TLS for the given URL. *)
+
+val system_tls : https
+(** TLS with the operating system's trusted certificates. The server's
+    certificate must be valid for the URL's host. The certificates are
+    loaded, and the random number generator seeded unless the application
+    has done so, at the first connection. For anything else (client
+    certificates, a private CA) write your own with [tls-eio]. *)
 
 val cohttp : ?https:https -> _ Eio.Net.t -> t
-(** A new connection per request, closed when the request's switch is
+(** Without [https], [https://] URLs fail. A new connection per request, closed when the request's switch is
     released. Honours [Cohttp_eio.Client.set_proxies]. *)
 
 val pooled :

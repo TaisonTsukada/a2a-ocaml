@@ -13,8 +13,9 @@ open Types
 
 val src : Logs.src
 (** Log source ["a2a-client"]. Logs contain method names, request ids,
-    redacted URLs (no userinfo/query) and errors — never headers,
-    credentials or message bodies. *)
+    task ids, redacted URLs (no userinfo/query) and the kind of errors
+    ({!Error.pp_safe}): never headers, credentials, message bodies or
+    texts the agent sent. *)
 
 val protocol_version : string
 (** ["1.0"], the newest protocol version supported. Each request carries
@@ -48,12 +49,27 @@ module Reconnect : sig
       default. *)
 
   val make :
-    ?max_attempts:int -> ?delay:float -> ?max_delay:float -> ?backoff:float -> unit -> t
+    ?max_attempts:int ->
+    ?max_total_attempts:int ->
+    ?max_elapsed:float ->
+    ?delay:float ->
+    ?max_delay:float ->
+    ?backoff:float ->
+    unit ->
+    t
   (** Re-attach with [SubscribeToTask] up to [max_attempts] times in a row
       (default 5), waiting [delay] seconds (default 1) multiplied by
       [backoff] (default 2) after each failed attempt, up to [max_delay]
       (default 30), and at least the server's SSE [retry] hint. An attempt
       that receives events resets the count.
+
+      An agent that sends a snapshot and hangs up every time is therefore
+      retried forever, unless one of these limits is set (default: none).
+      [max_total_attempts] bounds the attempts of one streaming call,
+      whether or not they received events. [max_elapsed] is in seconds
+      since the call's stream was first interrupted: no attempt starts
+      later than that. It never cuts a stream that is delivering events.
+      When a limit is reached, the last error is returned.
 
       The stream must have named a task; a stream closed before that is not
       resumed. Resuming relies on the task snapshot that [SubscribeToTask]
@@ -67,8 +83,8 @@ module Reconnect : sig
       Triggers: the stream closing early, a transport error, and
       [stream_idle_timeout]. Agent errors, HTTP errors and malformed
       events are returned as they are.
-      Raises [Invalid_argument] if [max_attempts < 0], [delay < 0] or
-      [backoff < 1]. *)
+      Raises [Invalid_argument] if [backoff < 1] or another argument is
+      negative. *)
 end
 
 (** How {!wait_for_task} and {!send_message_and_wait} poll. *)
@@ -127,6 +143,7 @@ val create :
 
 val connect :
   ?auth:Auth.t ->
+  ?card_auth:Auth.t ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
   ?timeout:float ->
@@ -136,11 +153,26 @@ val connect :
   ?protocol_version:Protocol_version.t ->
   ?bindings:Protocol_binding.t list ->
   ?rewrite_endpoint:(Uri.t -> Uri.t) ->
+  ?trust_endpoint:(Uri.t -> bool) ->
   clock:_ Eio.Time.Mono.t ->
   transport:Transport.t ->
   Uri.t ->
   (t, Error.t) result
-(** [connect base_url] = {!fetch_agent_card} then {!of_agent_card}. *)
+(** [connect base_url] is {!fetch_agent_card} then {!of_agent_card}, and
+    keeps credentials on the origin (scheme, host and port) of [base_url]:
+    if the Agent Card names an endpoint on another origin, the result is
+    [Error (Untrusted_endpoint _)] rather than a client that would send
+    them there. Credentials are [auth], and [headers] named
+    [Authorization], [Proxy-Authorization], [Cookie] or [X-API-Key]; use
+    [auth] for any other secret. Without credentials, any endpoint will do;
+    see {!with_headers} before adding some later.
+
+    @param card_auth credentials for fetching the Agent Card. Default:
+      [auth].
+    @param trust_endpoint whether credentials may be sent to this endpoint
+      on another origin, e.g.
+      [fun u -> Uri.host u = Some "api.example.com"]. It is given the
+      endpoint after [rewrite_endpoint]. Default: never. *)
 
 val endpoint : t -> Uri.t
 val agent_card : t -> Agent_card.t option
@@ -154,7 +186,11 @@ val with_headers : t -> (string * string) list -> t
     its own, e.g. a user id or a [traceparent] for one incoming request:
     [send_message (with_headers client [ ("traceparent", tp) ]) msg]. The
     client is a plain value: this allocates no connection, and [client]
-    itself is unchanged. *)
+    itself is unchanged.
+
+    The headers go to {!endpoint} wherever that is: the origin check of
+    {!connect} has already happened. Give credentials to {!connect}, or
+    check the endpoint before adding them here. *)
 
 val protocol : t -> Protocol.t
 (** The protocol version and binding this client speaks. *)
@@ -240,8 +276,8 @@ val send_message :
 
 val send_text :
   t ->
-  ?context_id:string ->
-  ?task_id:string ->
+  ?context_id:Context_id.t ->
+  ?task_id:Task_id.t ->
   ?configuration:Send_message_configuration.t ->
   ?metadata:metadata ->
   string ->
@@ -249,13 +285,13 @@ val send_text :
 (** [send_message] with a single text part from the user. *)
 
 val get_task :
-  t -> ?tenant:string -> ?history_length:int -> string -> (Task.t, Error.t) result
+  t -> ?tenant:string -> ?history_length:int -> Task_id.t -> (Task.t, Error.t) result
 (** [GetTask]. *)
 
 val list_tasks :
   t ->
   ?tenant:string ->
-  ?context_id:string ->
+  ?context_id:Context_id.t ->
   ?status:Task_state.t ->
   ?page_size:int ->
   ?page_token:string ->
@@ -266,11 +302,11 @@ val list_tasks :
   (List_tasks_response.t, Error.t) result
 (** [ListTasks]: tasks visible to the client, most recently updated first.
     Pass the response's [next_page_token] as [page_token] for the next
-    page; it is [""] on the last one. Not part of protocol 0.3, where it
+    page; it is [None] on the last one. Not part of protocol 0.3, where it
     fails with [Unsupported_capability]. *)
 
 val cancel_task :
-  t -> ?tenant:string -> ?metadata:metadata -> string -> (Task.t, Error.t) result
+  t -> ?tenant:string -> ?metadata:metadata -> Task_id.t -> (Task.t, Error.t) result
 (** [CancelTask]. Fails with [Rpc_error {code = Task_not_cancelable; _}]
     for tasks already in a terminal state. *)
 
@@ -281,24 +317,44 @@ val cancel_task :
     declare [capabilities.pushNotifications]. A config can also be given
     with the message, in {!Send_message_configuration.make}. *)
 
+module Push_notification : sig
+  val create :
+    t -> Task_push_notification_config.t -> (Task_push_notification_config.t, Error.t) result
+  (** [CreateTaskPushNotificationConfig] ([tasks/pushNotificationConfig/set]
+      in 0.3). The result carries the id the agent assigned. *)
+
+  val get :
+    t -> ?tenant:string -> task_id:Task_id.t -> string ->
+    (Task_push_notification_config.t, Error.t) result
+  (** [GetTaskPushNotificationConfig ~task_id id]. *)
+
+  val list :
+    t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> Task_id.t ->
+    (List_task_push_notification_configs_response.t, Error.t) result
+  (** [ListTaskPushNotificationConfigs task_id]. *)
+
+  val delete :
+    t -> ?tenant:string -> task_id:Task_id.t -> string -> (unit, Error.t) result
+  (** [DeleteTaskPushNotificationConfig ~task_id id]. *)
+end
+
 val create_task_push_notification_config :
   t -> Task_push_notification_config.t -> (Task_push_notification_config.t, Error.t) result
-(** [CreateTaskPushNotificationConfig] ([tasks/pushNotificationConfig/set]
-    in 0.3). The result carries the id the agent assigned. *)
+[@@deprecated "Use Push_notification.create."]
 
 val get_task_push_notification_config :
-  t -> ?tenant:string -> task_id:string -> string ->
+  t -> ?tenant:string -> task_id:Task_id.t -> string ->
   (Task_push_notification_config.t, Error.t) result
-(** [GetTaskPushNotificationConfig ~task_id id]. *)
+[@@deprecated "Use Push_notification.get."]
 
 val list_task_push_notification_configs :
-  t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> string ->
+  t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> Task_id.t ->
   (List_task_push_notification_configs_response.t, Error.t) result
-(** [ListTaskPushNotificationConfigs task_id]. *)
+[@@deprecated "Use Push_notification.list."]
 
 val delete_task_push_notification_config :
-  t -> ?tenant:string -> task_id:string -> string -> (unit, Error.t) result
-(** [DeleteTaskPushNotificationConfig ~task_id id]. *)
+  t -> ?tenant:string -> task_id:Task_id.t -> string -> (unit, Error.t) result
+[@@deprecated "Use Push_notification.delete."]
 
 (** {1 Streaming}
 
@@ -346,7 +402,7 @@ val subscribe_to_task :
   ?tenant:string ->
   ?accumulate:bool ->
   ?on_event:(Stream_response.t -> unit) ->
-  string ->
+  Task_id.t ->
   (Lifecycle.Outcome.t, Error.t) result
 (** [SubscribeToTask] ([tasks/resubscribe] in 0.3): re-attach to a
     non-terminal task's event stream. *)
@@ -393,7 +449,7 @@ val open_task_subscription :
   sw:Eio.Switch.t ->
   ?tenant:string ->
   ?accumulate:bool ->
-  string ->
+  Task_id.t ->
   (Event_stream.t, Error.t) result
 (** [SubscribeToTask], read with {!Event_stream.next}. As
     {!open_streaming_message}. *)
@@ -406,7 +462,7 @@ val wait_for_task :
   ?history_length:int ->
   ?poll:Poll.t ->
   timeout:float ->
-  string ->
+  Task_id.t ->
   (Task.t, Error.t) result
 (** Poll [GetTask] until the task is terminal or interrupted, as [poll]
     says (default {!Poll.default}). Gives up with [Poll_timeout] after
@@ -424,4 +480,18 @@ val send_message_and_wait :
   (Lifecycle.Outcome.t, Error.t) result
 (** [send_message], then poll as {!wait_for_task} if the agent returned a
     task that is still in progress. [timeout] bounds the whole
-    interaction. The outcome is never [In_progress]. *)
+    interaction. *)
+
+val send_text_and_wait :
+  t ->
+  ?tenant:string ->
+  ?context_id:Context_id.t ->
+  ?task_id:Task_id.t ->
+  ?configuration:Send_message_configuration.t ->
+  ?metadata:metadata ->
+  ?history_length:int ->
+  ?poll:Poll.t ->
+  timeout:float ->
+  string ->
+  (Lifecycle.Outcome.t, Error.t) result
+(** {!send_message_and_wait} with a single text part from the user. *)

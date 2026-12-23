@@ -29,10 +29,10 @@ let test_list_tasks () =
   let after = Option.get (Ptime.of_date_time ((2025, 11, 9), ((10, 30, 0), 0))) in
   let r =
     ok "list"
-      (list_tasks client ~context_id:"ctx-1" ~status:Working ~page_size:2 ~page_token:"cursor-1"
+      (list_tasks client ~context_id:(Context_id.of_string "ctx-1") ~status:Working ~page_size:2 ~page_token:"cursor-1"
          ~history_length:0 ~status_timestamp_after:after ~include_artifacts:true ())
   in
-  Alcotest.(check (list string)) "tasks" [ "t-2"; "t-1" ] (List.map (fun (t : Task.t) -> t.id) r.tasks);
+  Alcotest.(check (list string)) "tasks" [ "t-2"; "t-1" ] (List.map (fun (t : Task.t) -> Task_id.to_string t.id) r.tasks);
   Alcotest.(check (option string)) "next page" (Some "cursor-2") r.next_page_token;
   Alcotest.(check (pair int int)) "sizes" (2, 5) (r.page_size, r.total_size);
   let req = List.hd rec_.requests in
@@ -66,22 +66,22 @@ let test_push_configs () =
       ~authentication:(Authentication_info.make ~credentials:"c" "Bearer")
       (Uri.of_string "https://hook.test/a2a")
   in
-  let config = Task_push_notification_config.make ~task_id:"t-1" hook in
-  let created = ok "create" (create_task_push_notification_config client config) in
+  let config = Task_push_notification_config.make ~task_id:(Task_id.of_string "t-1") hook in
+  let created = ok "create" (Push_notification.create client config) in
   Alcotest.(check (option string)) "assigned id" (Some "cfg-1") created.config.id;
   Alcotest.(check string) "create params"
     {|{"taskId":"t-1","url":"https://hook.test/a2a","token":"verify-me","authentication":{"scheme":"Bearer","credentials":"c"}}|}
     (Yojson.Safe.to_string (params (List.hd rec_.requests)));
-  let got = ok "get" (get_task_push_notification_config client ~task_id:"t-1" "cfg-1") in
+  let got = ok "get" (Push_notification.get client ~task_id:(Task_id.of_string "t-1") "cfg-1") in
   Alcotest.(check bool) "get" true (got = created);
   Alcotest.(check string) "get params" {|{"taskId":"t-1","id":"cfg-1"}|}
     (Yojson.Safe.to_string (params (List.hd rec_.requests)));
-  let l = ok "list" (list_task_push_notification_configs client ~page_size:10 "t-1") in
+  let l = ok "list" (Push_notification.list client ~page_size:10 (Task_id.of_string "t-1")) in
   Alcotest.(check int) "listed" 1 (List.length l.configs);
   Alcotest.(check (option string)) "empty token is the last page" None l.next_page_token;
   Alcotest.(check string) "list params" {|{"taskId":"t-1","pageSize":10}|}
     (Yojson.Safe.to_string (params (List.hd rec_.requests)));
-  ok "delete" (delete_task_push_notification_config client ~task_id:"t-1" "cfg-1");
+  ok "delete" (Push_notification.delete client ~task_id:(Task_id.of_string "t-1") "cfg-1");
   Alcotest.(check string) "delete method" "DeleteTaskPushNotificationConfig" (meth (List.hd rec_.requests));
   let configuration = Send_message_configuration.make ~push_notification_config:hook () in
   ignore (send_message client ~configuration (Message.user_text "x"));
@@ -92,7 +92,7 @@ let test_push_configs () =
     (Yojson.Safe.Util.member "taskId" inline = `Null);
   let n = List.length rec_.requests in
   let no_push = create ~clock ~transport ~card:(card ()) endpoint in
-  create_task_push_notification_config no_push config
+  Push_notification.create no_push config
   |> expect_error "capability" (function Error.Unsupported_capability _ -> true | _ -> false);
   Alcotest.(check int) "refused locally" n (List.length rec_.requests)
 
@@ -118,8 +118,8 @@ let test_push_configs_v0_3 () =
     Push_notification_config.make ~authentication:(Authentication_info.make "Bearer")
       (Uri.of_string "https://hook.test/a2a")
   in
-  let config = Task_push_notification_config.make ~task_id:"t-1" hook in
-  let created = ok "set" (create_task_push_notification_config client config) in
+  let config = Task_push_notification_config.make ~task_id:(Task_id.of_string "t-1") hook in
+  let created = ok "set" (Push_notification.create client config) in
   Alcotest.(check (option string)) "id" (Some "cfg-1") created.config.id;
   Alcotest.(check (option string)) "scheme" (Some "Bearer")
     (Option.map (fun (a : Authentication_info.t) -> a.scheme) created.config.authentication);
@@ -128,13 +128,13 @@ let test_push_configs_v0_3 () =
   Alcotest.(check string) "set params"
     {|{"taskId":"t-1","pushNotificationConfig":{"url":"https://hook.test/a2a","authentication":{"schemes":["Bearer"]}}}|}
     (Yojson.Safe.to_string (params (last ())));
-  ignore (ok "get" (get_task_push_notification_config client ~task_id:"t-1" "cfg-1"));
+  ignore (ok "get" (Push_notification.get client ~task_id:(Task_id.of_string "t-1") "cfg-1"));
   Alcotest.(check string) "get params" {|{"id":"t-1","pushNotificationConfigId":"cfg-1"}|}
     (Yojson.Safe.to_string (params (last ())));
-  let l = ok "list" (list_task_push_notification_configs client "t-1") in
+  let l = ok "list" (Push_notification.list client (Task_id.of_string "t-1")) in
   Alcotest.(check (list string)) "listed" [ "t-1" ]
-    (List.map (fun (c : Task_push_notification_config.t) -> c.task_id) l.configs);
-  ok "delete" (delete_task_push_notification_config client ~task_id:"t-1" "cfg-1");
+    (List.map (fun (c : Task_push_notification_config.t) -> Task_id.to_string c.task_id) l.configs);
+  ok "delete" (Push_notification.delete client ~task_id:(Task_id.of_string "t-1") "cfg-1");
   Alcotest.(check string) "delete" "tasks/pushNotificationConfig/delete" (meth (last ()));
   let configuration = Send_message_configuration.make ~push_notification_config:hook () in
   ignore (send_message client ~configuration (Message.user_text "x"));

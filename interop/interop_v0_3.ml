@@ -29,7 +29,7 @@ let run ~clock ~transport base =
 
   (match send "message hi" with
    | Ok (Message m) -> check "message/send -> Message" (Message.text m = "Direct: message hi") (Message.text m)
-   | Ok (Task t) -> check "message/send -> Message" false ("task " ^ t.id)
+   | Ok (Task t) -> check "message/send -> Message" false ("task " ^ Task_id.to_string t.id)
    | Error e -> check "message/send -> Message" false (err e));
 
   let completed = ref None in
@@ -88,7 +88,7 @@ let run ~clock ~transport base =
        | Error e -> check "tasks/cancel terminal" false (err e))
    | None -> check "tasks/get" false "setup failed");
 
-  (match get_task client "does-not-exist" with
+  (match get_task client (Task_id.of_string "does-not-exist") with
    | Error (Rpc_error { code = Task_not_found; _ }) -> check "tasks/get unknown -> TaskNotFound" true ""
    | Ok _ -> check "tasks/get unknown" false "found?"
    | Error e -> check "tasks/get unknown" false (err e));
@@ -129,7 +129,7 @@ let run ~clock ~transport base =
   (match send ~configuration:immediately "slow" with
    | Ok (Task t) -> (
        match subscribe_to_task client t.id with
-       | Ok (Outcome.Completed t') -> check "tasks/resubscribe -> completed" (t'.id = t.id) t'.id
+       | Ok (Outcome.Completed t') -> check "tasks/resubscribe -> completed" (t'.id = t.id) (Task_id.to_string t'.id)
        | Ok o -> check "tasks/resubscribe" false (describe o)
        | Error e -> check "tasks/resubscribe" false (err e))
    | _ -> check "tasks/resubscribe" false "setup failed");

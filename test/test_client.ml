@@ -46,7 +46,7 @@ let test_send_message_message () =
              (`Assoc [ ("message", agent_message_json "Hello back") ])))
   in
   let client = create ~clock ~transport ~auth:(Auth.bearer "tok") ~tenant:"acme" endpoint in
-  (match send_text client ~context_id:"ctx-9" "Hello" with
+  (match send_text client ~context_id:(Context_id.of_string "ctx-9") "Hello" with
    | Ok (Send_message_response.Message m) -> Alcotest.(check string) "reply" "Hello back" (Message.text m)
    | Ok (Task _) -> Alcotest.fail "expected message"
    | Error e -> Alcotest.fail (Error.to_string e));
@@ -78,13 +78,13 @@ let test_send_message_task () =
   let client = create ~clock ~transport endpoint in
   match send_text client "do work" with
   | Ok (Send_message_response.Task t) ->
-      Alcotest.(check string) "task id" "t-1" t.id;
-      Alcotest.(check (option string)) "context id kept" (Some "ctx-1") t.context_id;
+      Alcotest.(check string) "task id" "t-1" (Task_id.to_string t.id);
+      Alcotest.(check (option string)) "context id kept" (Some "ctx-1") (Option.map Context_id.to_string t.context_id);
       Alcotest.(check bool) "in progress" true
-        (match Outcome.of_task t with Outcome.In_progress _ -> true | _ -> false);
+        (Outcome.of_task t = None);
       let follow = Task.follow_up_text t "more input" in
-      Alcotest.(check (option string)) "follow task" (Some "t-1") follow.task_id;
-      Alcotest.(check (option string)) "follow ctx" (Some "ctx-1") follow.context_id
+      Alcotest.(check (option string)) "follow task" (Some "t-1") (Option.map Task_id.to_string follow.task_id);
+      Alcotest.(check (option string)) "follow ctx" (Some "ctx-1") (Option.map Context_id.to_string follow.context_id)
   | Ok (Message _) -> Alcotest.fail "expected task"
   | Error e -> Alcotest.fail (Error.to_string e)
 
@@ -95,11 +95,11 @@ let test_rpc_error () =
         Mock.json_reply (Mock.error_envelope ~id:(`String (Mock.request_id req)) (-32001) "Task not found"))
   in
   let client = create ~clock ~transport endpoint in
-  get_task client "nope"
+  get_task client (Task_id.of_string "nope")
   |> expect_error "task not found" (function
        | Error.Rpc_error { code = Task_not_found; message = "Task not found"; _ } -> true
        | _ -> false);
-  cancel_task client "nope" |> expect_error "cancel" (function Error.Rpc_error _ -> true | _ -> false)
+  cancel_task client (Task_id.of_string "nope") |> expect_error "cancel" (function Error.Rpc_error _ -> true | _ -> false)
 
 let test_http_error () =
   run @@ fun clock ->
@@ -185,7 +185,7 @@ let test_timeout () =
   Alcotest.(check int) "released" 1 rec_.released;
   let transport, rec_ = Mock.transport ~clock (fun _ -> Mock.reply [ Mock.Chunk "{"; Mock.Block ]) in
   let client = create ~clock ~transport ~timeout:5. endpoint in
-  get_task client "t" |> expect_error "body timeout" (function Error.Timeout _ -> true | _ -> false);
+  get_task client (Task_id.of_string "t") |> expect_error "body timeout" (function Error.Timeout _ -> true | _ -> false);
   Alcotest.(check int) "released" 1 rec_.released
 
 let test_no_secrets_in_logs () =
@@ -228,7 +228,7 @@ let test_get_task () =
   run @@ fun clock ->
   let transport, rec_ = Mock.transport ~clock (scripted_tasks [ "INPUT_REQUIRED" ]) in
   let client = create ~clock ~transport endpoint in
-  let t = ok "get_task" (get_task client ~history_length:5 "t-1") in
+  let t = ok "get_task" (get_task client ~history_length:5 (Task_id.of_string "t-1")) in
   Alcotest.(check bool) "interrupted" true (Task.is_interrupted t);
   let req = List.hd rec_.requests in
   Alcotest.(check string) "method" "GetTask" (meth req);
@@ -239,14 +239,14 @@ let test_cancel_task () =
   run @@ fun clock ->
   let transport, rec_ = Mock.transport ~clock (scripted_tasks [ "CANCELED" ]) in
   let client = create ~clock ~transport endpoint in
-  let t = ok "cancel" (cancel_task client "t-1") in
+  let t = ok "cancel" (cancel_task client (Task_id.of_string "t-1")) in
   Alcotest.(check bool) "canceled" true (Task.state t = Task_state.Canceled);
   Alcotest.(check string) "method" "CancelTask" (meth (List.hd rec_.requests));
   let transport, _ =
     Mock.transport ~clock (fun req ->
         Mock.json_reply (Mock.error_envelope ~id:(`String (Mock.request_id req)) (-32002) "Task cannot be canceled"))
   in
-  cancel_task (create ~clock ~transport endpoint) "t-1"
+  cancel_task (create ~clock ~transport endpoint) (Task_id.of_string "t-1")
   |> expect_error "not cancelable" (function
        | Error.Rpc_error { code = Task_not_cancelable; _ } -> true
        | _ -> false)
@@ -258,7 +258,7 @@ let test_wait_for_task () =
   in
   let client = create ~clock ~transport endpoint in
   let t0 = Eio.Time.Mono.now clock in
-  let t = ok "wait" (wait_for_task client ~poll:(Poll.make ~interval:1. ~backoff:2. ~max_interval:3. ()) ~timeout:60. "t-1") in
+  let t = ok "wait" (wait_for_task client ~poll:(Poll.make ~interval:1. ~backoff:2. ~max_interval:3. ()) ~timeout:60. (Task_id.of_string "t-1")) in
   Alcotest.(check bool) "completed" true (Task.state t = Task_state.Completed);
   Alcotest.(check int) "4 polls" 4 (List.length rec_.requests);
   let elapsed = Mtime.span t0 (Eio.Time.Mono.now clock) |> Mtime.Span.to_float_ns in
@@ -271,7 +271,7 @@ let test_wait_for_task_settles_on_each_state () =
       run @@ fun clock ->
       let transport, _ = Mock.transport ~clock (scripted_tasks [ "WORKING"; state ]) in
       let client = create ~clock ~transport endpoint in
-      let t = ok state (wait_for_task client ~timeout:60. "t-1") in
+      let t = ok state (wait_for_task client ~timeout:60. (Task_id.of_string "t-1")) in
       Alcotest.(check bool) state true (Task.state t = expect))
     [ ("COMPLETED", Task_state.Completed); ("FAILED", Failed); ("CANCELED", Canceled);
       ("REJECTED", Rejected); ("INPUT_REQUIRED", Input_required); ("AUTH_REQUIRED", Auth_required) ]
@@ -280,7 +280,7 @@ let test_wait_for_task_timeout () =
   run @@ fun clock ->
   let transport, rec_ = Mock.transport ~clock (scripted_tasks [ "WORKING" ]) in
   let client = create ~clock ~transport endpoint in
-  (match wait_for_task client ~poll:(Poll.make ~interval:1. ~backoff:1. ()) ~timeout:10.5 "t-1" with
+  (match wait_for_task client ~poll:(Poll.make ~interval:1. ~backoff:1. ()) ~timeout:10.5 (Task_id.of_string "t-1") with
    | Error (Error.Poll_timeout { last_task = Some t }) ->
        Alcotest.(check bool) "last state" true (Task.state t = Task_state.Working)
    | _ -> Alcotest.fail "expected Poll_timeout");
@@ -304,7 +304,7 @@ let test_send_message_and_wait () =
   in
   let client = create ~clock ~transport endpoint in
   (match send_message_and_wait client ~timeout:60. (Message.user_text "book a flight") with
-   | Ok (Outcome.Input_required t) -> Alcotest.(check string) "task" "t-1" t.id
+   | Ok (Outcome.Input_required t) -> Alcotest.(check string) "task" "t-1" (Task_id.to_string t.id)
    | Ok _ -> Alcotest.fail "expected Input_required"
    | Error e -> Alcotest.fail (Error.to_string e));
   let transport, rec_ =
@@ -601,8 +601,8 @@ let test_subscribe_to_task () =
     Mock.transport ~clock (fun req ->
         Mock.sse_reply (List.map (fun e -> Mock.Chunk e) (List.tl (stream_events ~id:(Mock.request_id req)))))
   in
-  (match subscribe_to_task (create ~clock ~transport endpoint) "t-1" with
-   | Ok (Outcome.Completed t) -> Alcotest.(check string) "task" "t-1" t.id
+  (match subscribe_to_task (create ~clock ~transport endpoint) (Task_id.of_string "t-1") with
+   | Ok (Outcome.Completed t) -> Alcotest.(check string) "task" "t-1" (Task_id.to_string t.id)
    | _ -> Alcotest.fail "expected Completed");
   let req = List.hd rec_.requests in
   Alcotest.(check string) "method" "SubscribeToTask" (meth req);

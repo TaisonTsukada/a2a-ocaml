@@ -3,7 +3,8 @@
 
 open Types
 
-(** Where an interaction ended up, from the client's point of view. *)
+(** Where an interaction ended up, from the client's point of view: the
+    agent is done, or waiting for the client. *)
 module Outcome : sig
   type t =
     | Message of Message.t  (** The agent answered directly, without a task. *)
@@ -14,19 +15,19 @@ module Outcome : sig
     | Input_required of Task.t
         (** Reply with {!Types.Task.follow_up} to continue. *)
     | Auth_required of Task.t
-    | In_progress of Task.t  (** Submitted, working or unspecified: not settled yet. *)
 
-  val of_task : Task.t -> t
-  val of_send_message_response : Send_message_response.t -> t
+  val of_task : Task.t -> t option
+  (** [None] while the task is in progress: submitted, working or
+      unspecified. *)
+
+  val of_send_message_response : Send_message_response.t -> t option
+  (** As {!of_task}. *)
 
   val task : t -> Task.t option
   (** [None] for [Message]. *)
 
   val is_final : t -> bool
   (** The task will not change any more, or there was no task. *)
-
-  val is_settled : t -> bool
-  (** The agent is done for now: final, or waiting for the client. *)
 end
 
 val apply : Task.t option -> Stream_response.t -> Task.t option

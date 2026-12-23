@@ -27,25 +27,32 @@ let cancel_task t ?tenant ?metadata id =
 let push_notifications t =
   require_capability t "push notification support" (fun c -> c.capabilities.push_notifications)
 
-let create_task_push_notification_config t (config : Task_push_notification_config.t) =
-  let* () = push_notifications t in
-  call t t.wire.create_push_config { config with tenant = with_tenant t config.tenant }
+module Push_notification = struct
+  let create t (config : Task_push_notification_config.t) =
+    let* () = push_notifications t in
+    call t t.wire.create_push_config { config with tenant = with_tenant t config.tenant }
 
-let get_task_push_notification_config t ?tenant ~task_id id =
-  let* () = push_notifications t in
-  call t t.wire.get_push_config
-    { Task_push_notification_config_request.tenant = with_tenant t tenant; task_id; id }
+  let get t ?tenant ~task_id id =
+    let* () = push_notifications t in
+    call t t.wire.get_push_config
+      { Task_push_notification_config_request.tenant = with_tenant t tenant; task_id; id }
 
-let list_task_push_notification_configs t ?tenant ?page_size ?page_token task_id =
-  let* () = push_notifications t in
-  call t t.wire.list_push_configs
-    { List_task_push_notification_configs_request.tenant = with_tenant t tenant; task_id;
-      page_size; page_token }
+  let list t ?tenant ?page_size ?page_token task_id =
+    let* () = push_notifications t in
+    call t t.wire.list_push_configs
+      { List_task_push_notification_configs_request.tenant = with_tenant t tenant; task_id;
+        page_size; page_token }
 
-let delete_task_push_notification_config t ?tenant ~task_id id =
-  let* () = push_notifications t in
-  call t t.wire.delete_push_config
-    { Task_push_notification_config_request.tenant = with_tenant t tenant; task_id; id }
+  let delete t ?tenant ~task_id id =
+    let* () = push_notifications t in
+    call t t.wire.delete_push_config
+      { Task_push_notification_config_request.tenant = with_tenant t tenant; task_id; id }
+end
+
+let create_task_push_notification_config = Push_notification.create
+let get_task_push_notification_config = Push_notification.get
+let list_task_push_notification_configs = Push_notification.list
+let delete_task_push_notification_config = Push_notification.delete
 
 let get_extended_agent_card t ?tenant () =
   let* () =
@@ -72,15 +79,16 @@ let open_task_subscription t ~sw ?tenant ?(accumulate = true) id =
   let req = { Subscribe_to_task_request.tenant = with_tenant t tenant; id } in
   Event_stream.open_ ~sw (Streaming.run t ?tenant ~accumulate t.wire.subscribe_to_task req)
 
+(* Fetch until the task settles. *)
 let poll_task ~clock (policy : Poll.t) ~last fetch =
   let rec loop delay =
     let* task = fetch () in
     last := Some task;
-    if Task_state.is_active task.Task.status.state then begin
-      Eio.Time.Mono.sleep clock delay;
-      loop (Float.min policy.max_interval (delay *. policy.backoff))
-    end
-    else Ok task
+    match Lifecycle.Outcome.of_task task with
+    | Some outcome -> Ok outcome
+    | None ->
+        Eio.Time.Mono.sleep clock delay;
+        loop (Float.min policy.max_interval (delay *. policy.backoff))
   in
   loop policy.interval
 
@@ -94,7 +102,10 @@ let with_poll_timeout t ~timeout f =
 
 let wait_for_task t ?tenant ?history_length ?(poll = Poll.default) ~timeout id =
   with_poll_timeout t ~timeout @@ fun ~last ->
-  poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length id)
+  let* outcome =
+    poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length id)
+  in
+  Ok (Option.get (Lifecycle.Outcome.task outcome))
 
 let send_message_and_wait t ?tenant ?configuration ?metadata ?history_length
     ?(poll = Poll.default) ~timeout message =
@@ -102,14 +113,17 @@ let send_message_and_wait t ?tenant ?configuration ?metadata ?history_length
   let* resp = send_message t ?tenant ?configuration ?metadata message in
   match resp with
   | Send_message_response.Message m -> Ok (Lifecycle.Outcome.Message m)
-  | Task task when not (Task_state.is_active task.status.state) ->
-      Ok (Lifecycle.Outcome.of_task task)
-  | Task task ->
-      last := Some task;
-      let* task =
-        poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length task.id)
-      in
-      Ok (Lifecycle.Outcome.of_task task)
+  | Task task -> (
+      match Lifecycle.Outcome.of_task task with
+      | Some outcome -> Ok outcome
+      | None ->
+          last := Some task;
+          poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length task.id))
+
+let send_text_and_wait t ?tenant ?context_id ?task_id ?configuration ?metadata ?history_length
+    ?poll ~timeout text =
+  send_message_and_wait t ?tenant ?configuration ?metadata ?history_length ?poll ~timeout
+    (Message.user_text ?context_id ?task_id text)
 
 let well_known_path = "/.well-known/agent-card.json"
 
@@ -128,7 +142,8 @@ let fetch_agent_card ?(auth = Auth.none) ?(headers = []) ?(timeout = default_tim
   Eio.Switch.run @@ fun sw ->
   let req =
     { Transport.meth = `GET; uri;
-      headers = [ ("Accept", "application/json"); ("A2A-Version", protocol_version) ] @ headers @ auth ();
+      headers = [ ("Accept", "application/json"); ("A2A-Version", protocol_version) ]
+        @ headers @ Auth.get auth;
       body = None }
   in
   let* resp = send transport ~sw "fetching Agent Card" req in
@@ -188,8 +203,37 @@ let of_agent_card ?auth ?headers ?extensions ?timeout ?stream_idle_timeout
     (create ?auth ?headers ?tenant:iface.tenant ?extensions ?timeout ?stream_idle_timeout
        ?max_response_size ?reconnect ~card ~protocol ~clock ~transport endpoint)
 
-let connect ?auth ?headers ?extensions ?timeout ?stream_idle_timeout ?max_response_size
-    ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ~clock ~transport base =
-  let* card = fetch_agent_card ?auth ?headers ?timeout ?max_response_size ~clock ~transport base in
-  of_agent_card ?auth ?headers ?extensions ?timeout ?stream_idle_timeout ?max_response_size
-    ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ~clock ~transport card
+let default_port u =
+  match (Uri.port u, Uri.scheme u) with
+  | (Some _ as p), _ -> p
+  | None, Some "https" -> Some 443
+  | None, Some "http" -> Some 80
+  | None, _ -> None
+
+let same_origin a b =
+  let origin u =
+    let lower = Option.map String.lowercase_ascii in
+    let u = Uri.with_scheme u (lower (Uri.scheme u)) in
+    (Uri.scheme u, lower (Uri.host u), default_port u)
+  in
+  origin a = origin b
+
+let credential_headers = [ "authorization"; "proxy-authorization"; "cookie"; "x-api-key" ]
+
+let has_credentials ~auth ~headers =
+  (not (Auth.is_none auth))
+  || List.exists (fun (k, _) -> List.mem (String.lowercase_ascii k) credential_headers) headers
+
+let connect ?(auth = Auth.none) ?(card_auth = auth) ?(headers = []) ?extensions ?timeout
+    ?stream_idle_timeout ?max_response_size ?reconnect ?protocol_version ?bindings
+    ?rewrite_endpoint ?(trust_endpoint = fun _ -> false) ~clock ~transport base =
+  let* card =
+    fetch_agent_card ~auth:card_auth ~headers ?timeout ?max_response_size ~clock ~transport base
+  in
+  let* t =
+    of_agent_card ~auth ~headers ?extensions ?timeout ?stream_idle_timeout ?max_response_size
+      ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ~clock ~transport card
+  in
+  if same_origin base t.endpoint || (not (has_credentials ~auth ~headers)) || trust_endpoint t.endpoint
+  then Ok t
+  else Error (Error.Untrusted_endpoint { card = base; endpoint = t.endpoint })

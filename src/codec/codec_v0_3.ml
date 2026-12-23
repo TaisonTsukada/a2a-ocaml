@@ -171,7 +171,7 @@ let push_notification_config_to_json (c : Push_notification_config.t) : json =
 
 let task_push_notification_config_to_json (c : Task_push_notification_config.t) : json =
   `Assoc
-    [ ("taskId", `String c.task_id);
+    [ ("taskId", task_id_json c.task_id);
       ("pushNotificationConfig", push_notification_config_to_json c.config) ]
 
 let task_push_notification_config : Task_push_notification_config.t decoder =
@@ -182,7 +182,7 @@ let task_push_notification_config : Task_push_notification_config.t decoder =
     Ok { Authentication_info.scheme = String.concat "," schemes; credentials }
   in
   D.obj @@ fun kvs ->
-  let* task_id = non_empty "taskId" D.string kvs in
+  let* task_id = task_id_field "taskId" kvs in
   let* config =
     D.field "pushNotificationConfig"
       (D.obj @@ fun kvs ->
@@ -215,18 +215,18 @@ let send_message_request_to_json (r : Send_message_request.t) : json =
     @ meta "metadata" r.metadata)
 
 let get_task_request_to_json (r : Get_task_request.t) : json =
-  `Assoc ([ ("id", `String r.id) ] @ int "historyLength" r.history_length)
+  `Assoc ([ ("id", task_id_json r.id) ] @ int "historyLength" r.history_length)
 
 let cancel_task_request_to_json (r : Cancel_task_request.t) : json =
-  `Assoc ([ ("id", `String r.id) ] @ meta "metadata" r.metadata)
+  `Assoc ([ ("id", task_id_json r.id) ] @ meta "metadata" r.metadata)
 
 let subscribe_to_task_request_to_json (r : Subscribe_to_task_request.t) : json =
-  `Assoc [ ("id", `String r.id) ]
+  `Assoc [ ("id", task_id_json r.id) ]
 
 let task_push_notification_config_request_to_json
     (r : Task_push_notification_config_request.t) : json =
-  `Assoc [ ("id", `String r.task_id); ("pushNotificationConfigId", `String r.id) ]
+  `Assoc [ ("id", task_id_json r.task_id); ("pushNotificationConfigId", `String r.id) ]
 
 let list_task_push_notification_configs_request_to_json
     (r : List_task_push_notification_configs_request.t) : json =
-  `Assoc [ ("id", `String r.task_id) ]
+  `Assoc [ ("id", task_id_json r.task_id) ]

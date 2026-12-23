@@ -1,5 +1,46 @@
 ## Unreleased
 
+- `with_client url f` connects and calls `f` without any Eio code;
+  `Runtime` does the same for several agents, and `connect_env env url`
+  fits into an Eio program. They take the URL as a string
+  (`Error.Invalid_url`).
+- HTTPS works out of the box with these: `Transport.system_tls` checks
+  certificates against the system's trust store. `connect` with your own
+  transport is unchanged.
+- `send_text_and_wait`, the text form of `send_message_and_wait`.
+- `Conversation` carries the context id, and the id of a task waiting for
+  input, from one turn to the next.
+- `Reconnect.make ?max_total_attempts ?max_elapsed` bound the
+  reconnections of a whole call. Without them an agent that sends an
+  event and hangs up every time is retried forever, as before.
+- `Error.pp_safe` prints an error without the texts that came from the
+  agent or the transport.
+- `Push_notification.create`, `get`, `list` and `delete`. The
+  `*_task_push_notification_config(s)` functions are deprecated.
+- Guides in `docs/`, and a sample agent, `examples/echo_agent.ml`.
+
+Security:
+
+- Logs contained the texts of errors: an excerpt of HTTP error bodies,
+  agent error messages, and the event type of ignored SSE events. They
+  now use `Error.pp_safe`.
+- `connect` sent credentials to whatever endpoint the Agent Card named.
+  On another origin than the URL connected to, it now fails with
+  `Error.Untrusted_endpoint` unless `?trust_endpoint` accepts it.
+  `?card_auth` sets separate credentials for fetching the card.
+
+Breaking changes:
+
+- `connect` with credentials to an agent whose card names another origin
+  needs `~trust_endpoint` (see above).
+- Task, context and message ids are `Task_id.t`, `Context_id.t` and
+  `Message_id.t` instead of `string`. Convert with `of_string` and
+  `to_string`.
+- `Outcome.In_progress` is gone: an outcome is always settled.
+  `Outcome.of_task` and `of_send_message_response` return `None` for a
+  task in progress, and `is_settled` is removed.
+- `Error.t` has the new cases `Invalid_url` and `Untrusted_endpoint`.
+- New dependencies: `eio_main`, `tls-eio`, `ca-certs` and what they need.
 - Require `eio >= 1.6`. The test suite's in-memory network implements
   the `Eio.Net` interface of 1.5 (`connect ~bind_to ~options`), and
   opam-repository's CI fails below 1.6.

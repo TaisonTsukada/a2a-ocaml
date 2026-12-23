@@ -129,6 +129,10 @@ type t =
   | Poll_timeout of { last_task : Types.Task.t option }
   | No_compatible_interface of string
   | Unsupported_capability of string
+  | Invalid_url of string  (** The URL given to connect to; nothing was sent. *)
+  | Untrusted_endpoint of { card : Uri.t; endpoint : Uri.t }
+      (** The Agent Card fetched from [card] points to an [endpoint] on
+          another origin, and credentials would have been sent there. *)
 
 let error_info e =
   List.find_map
@@ -146,6 +150,17 @@ let error_info e =
       | _ -> None)
     e.details
 
+let origin u =
+  Printf.sprintf "%s://%s%s"
+    (Option.value (Uri.scheme u) ~default:"")
+    (Option.value (Uri.host u) ~default:"")
+    (Option.fold ~none:"" ~some:(Printf.sprintf ":%d") (Uri.port u))
+
+let task_state (t : Types.Task.t) =
+  (Types.Task_id.to_string t.id, Types.Task_state.to_string t.status.state)
+
+(** For people: includes what the agent said, e.g. the excerpt of an HTTP
+    error body. See {!pp_safe} for logs. *)
 let pp ppf = function
   | Rpc_error { code; message; _ } ->
       Format.fprintf ppf "%s (%d): %s" (Code.to_string code) (Code.to_int code) message
@@ -157,14 +172,38 @@ let pp ppf = function
   | Stream_ended { last_task } ->
       Format.fprintf ppf "stream ended before the task settled%s"
         (match last_task with
-         | Some t -> Printf.sprintf " (task %s, %s)" t.id (Types.Task_state.to_string t.status.state)
+         | Some t ->
+             let id, state = task_state t in
+             Printf.sprintf " (task %s, %s)" id state
          | None -> "")
   | Poll_timeout { last_task } ->
       Format.fprintf ppf "gave up waiting for task%s"
         (match last_task with
-         | Some t -> Printf.sprintf " %s (last state %s)" t.id (Types.Task_state.to_string t.status.state)
+         | Some t ->
+             let id, state = task_state t in
+             Printf.sprintf " %s (last state %s)" id state
          | None -> "")
   | No_compatible_interface msg -> Format.fprintf ppf "no compatible interface: %s" msg
   | Unsupported_capability msg -> Format.fprintf ppf "unsupported capability: %s" msg
+  | Invalid_url msg -> Format.fprintf ppf "invalid URL: %s" msg
+  | Untrusted_endpoint { card; endpoint } ->
+      Format.fprintf ppf
+        "not sending credentials to %s: the Agent Card came from %s (see ~trust_endpoint)"
+        (origin endpoint) (origin card)
+
+(** For logs: the kind of error, codes, and task ids and states. Leaves
+    out every text that came from the agent or the transport, which may
+    repeat message contents or credentials. *)
+let pp_safe ppf = function
+  | Rpc_error { code; _ } ->
+      Format.fprintf ppf "%s (%d)" (Code.to_string code) (Code.to_int code)
+  | Http_error { status; _ } -> Format.fprintf ppf "HTTP %d" status
+  | Transport_error { failure; _ } ->
+      Format.fprintf ppf "transport error: %s" (Transport_failure.to_string failure)
+  | Invalid_response _ -> Format.fprintf ppf "invalid response"
+  | No_compatible_interface _ -> Format.fprintf ppf "no compatible interface"
+  | (Timeout _ | Stream_ended _ | Poll_timeout _ | Unsupported_capability _ | Invalid_url _
+    | Untrusted_endpoint _) as e ->
+      pp ppf e
 
 let to_string e = Format.asprintf "%a" pp e

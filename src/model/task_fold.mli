@@ -19,5 +19,5 @@ val apply : t -> Stream_response.t -> t
 (** Same result as {!Lifecycle.apply} when accumulating. *)
 
 val task : t -> Task.t option
-val id : t -> string option
+val id : t -> Task_id.t option
 val state : t -> Task_state.t option

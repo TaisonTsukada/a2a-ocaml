@@ -7,13 +7,13 @@ let run = Test_client.run
 let endpoint = Test_client.endpoint
 let ok = Test_client.ok
 
-let agent_msg id text = Message.make ~message_id:id ~context_id:"ctx-1" ~role:Agent [ Part.text text ]
+let agent_msg id text = Message.make ~message_id:(Message_id.of_string id) ~context_id:(Context_id.of_string "ctx-1") ~role:Agent [ Part.text text ]
 
-let task state = Task.make ~context_id:"ctx-1" ~id:"t-1" (Task_status.make state)
+let task state = Task.make ~context_id:(Context_id.of_string "ctx-1") ~id:(Task_id.of_string "t-1") (Task_status.make state)
 
 let status ?message state =
   Stream_response.Status_update
-    { task_id = "t-1"; context_id = Some "ctx-1"; status = Task_status.make ?message state;
+    { task_id = (Task_id.of_string "t-1"); context_id = Some (Context_id.of_string "ctx-1"); status = Task_status.make ?message state;
       metadata = None }
 
 let ui n = status ~message:(agent_msg (Printf.sprintf "ui-%d" n) "{}") Working
@@ -161,7 +161,7 @@ let test_accumulate () =
            :: List.init n (fun i -> Step.event (ui i))
            @ [ Step.event
                  (Artifact_update
-                    { task_id = "t-1"; context_id = Some "ctx-1";
+                    { task_id = (Task_id.of_string "t-1"); context_id = Some (Context_id.of_string "ctx-1");
                       artifact = Artifact.make ~artifact_id:"a" [ Part.text "x" ];
                       append = false; last_chunk = true; metadata = None });
                Step.event (status Completed) ]))
@@ -176,8 +176,8 @@ let test_accumulate () =
        Alcotest.(check int) "events still delivered" (n + 3) !count;
        Alcotest.(check int) "no history kept" 0 (List.length t.history);
        Alcotest.(check int) "no artifacts kept" 0 (List.length t.artifacts);
-       Alcotest.(check string) "id" "t-1" t.id;
-       Alcotest.(check (option string)) "context" (Some "ctx-1") t.context_id
+       Alcotest.(check string) "id" "t-1" (Task_id.to_string t.id);
+       Alcotest.(check (option string)) "context" (Some "ctx-1") (Option.map Context_id.to_string t.context_id)
    | _ -> Alcotest.fail "expected Completed");
   match send_streaming_message client (Message.user_text "go") with
   | Ok (Outcome.Completed t) ->

@@ -1,5 +1,5 @@
 open Types
-module Ids = Set.Make (String)
+module Ids = Set.Make (Message_id)
 
 type artifact = { artifact : Artifact.t; rev_parts : Part.t list }
 
@@ -85,7 +85,7 @@ let step current (ev : Stream_response.t) =
   (* An event for another task (or the first one) starts a fresh snapshot. *)
   let target ~task_id ~context_id =
     match current with
-    | Some s when s.base.id = task_id -> s
+    | Some s when Task_id.equal s.base.id task_id -> s
     | _ -> of_task (Task.make ?context_id ~id:task_id (Task_status.make Task_state.Unspecified))
   in
   match ev with

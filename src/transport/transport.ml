@@ -31,8 +31,10 @@ let media_type headers =
 type connection = [ Eio.Flow.two_way_ty | Eio.Resource.close_ty ] Eio.Resource.t
 type https = Uri.t -> connection -> connection
 
+let system_tls = System_tls.system
+
 let no_tls name =
-  failwith ("https:// URL but no TLS wrapper configured (pass ~https to Transport." ^ name ^ ")")
+  failwith ("https:// URL but no TLS wrapper configured (pass ~https, e.g. Transport.system_tls, to Transport." ^ name ^ ")")
 
 let call client ~sw (req : request) =
   let headers = Cohttp.Header.of_list req.headers in

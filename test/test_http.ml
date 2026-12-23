@@ -104,12 +104,12 @@ let test_end_to_end () =
 let test_timeout_and_cancel () =
   with_server @@ fun ~clock ~transport base ->
   let client = ok "connect" (connect ~clock ~transport ~timeout:0.2 base) in
-  (match get_task client "t-1" with
+  (match get_task client (Task_id.of_string "t-1") with
    | Error (Error.Timeout _) -> ()
    | _ -> Alcotest.fail "expected Timeout");
   let got = ref 0 in
   Eio.Fiber.first
-    (fun () -> ignore (subscribe_to_task client ~on_event:(fun _ -> incr got) "t-1"))
+    (fun () -> ignore (subscribe_to_task client ~on_event:(fun _ -> incr got) (Task_id.of_string "t-1")))
     (fun () ->
       let rec wait () = if !got = 0 then (Eio.Time.Mono.sleep clock 0.01; wait ()) in
       wait ());

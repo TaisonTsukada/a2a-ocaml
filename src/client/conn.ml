@@ -10,24 +10,39 @@ module Log = (val Logs.src_log src : Logs.LOG)
 let ( let* ) = Result.bind
 
 module Auth = struct
-  type t = unit -> (string * string) list
+  type t = Static of (string * string) list | Dynamic of (unit -> (string * string) list)
 
-  let none : t = fun () -> []
-  let bearer token : t = fun () -> [ ("Authorization", "Bearer " ^ token) ]
-  let header name value : t = fun () -> [ (name, value) ]
-  let headers hs : t = fun () -> hs
-  let dynamic (f : unit -> (string * string) list) : t = f
+  let none = Static []
+  let headers hs = Static hs
+  let header name value = Static [ (name, value) ]
+  let bearer token = header "Authorization" ("Bearer " ^ token)
+  let dynamic f = Dynamic f
+  let get = function Static hs -> hs | Dynamic f -> f ()
+  let is_none = function Static [] -> true | Static _ | Dynamic _ -> false
 end
 
 module Reconnect = struct
-  type t = { max_attempts : int; delay : float; max_delay : float; backoff : float }
+  type t = {
+    max_attempts : int;
+    max_total_attempts : int option;
+    max_elapsed : float option;
+    delay : float;
+    max_delay : float;
+    backoff : float;
+  }
 
-  let none = { max_attempts = 0; delay = 1.0; max_delay = 30.0; backoff = 2.0 }
+  let none =
+    { max_attempts = 0; max_total_attempts = None; max_elapsed = None; delay = 1.0;
+      max_delay = 30.0; backoff = 2.0 }
 
-  let make ?(max_attempts = 5) ?(delay = 1.0) ?(max_delay = 30.0) ?(backoff = 2.0) () =
+  let make ?(max_attempts = 5) ?max_total_attempts ?max_elapsed ?(delay = 1.0)
+      ?(max_delay = 30.0) ?(backoff = 2.0) () =
+    let negative = Option.fold ~none:false ~some:(fun x -> x < 0.) in
     if max_attempts < 0 || delay < 0. || backoff < 1. then
       invalid_arg "Reconnect.make: need max_attempts >= 0, delay >= 0 and backoff >= 1";
-    { max_attempts; delay; max_delay; backoff }
+    if negative (Option.map float_of_int max_total_attempts) || negative max_elapsed then
+      invalid_arg "Reconnect.make: need max_total_attempts >= 0 and max_elapsed >= 0";
+    { max_attempts; max_total_attempts; max_elapsed; delay; max_delay; backoff }
 end
 
 module Poll = struct
@@ -178,7 +193,7 @@ let request_headers t ~accept (r : _ Op.request) =
   in
   (match r.body with Some _ -> [ ("Content-Type", r.content_type) ] | None -> [])
   @ [ ("Accept", accept); ("A2A-Version", Protocol_version.to_string (version t)) ]
-  @ extensions @ t.headers @ t.auth ()
+  @ extensions @ t.headers @ Auth.get t.auth
 
 let http_request t (r : _ Op.request) ~accept ~extra_headers =
   let uri =
@@ -206,7 +221,7 @@ let call t (op : _ Op.t) req =
   in
   (match result with
    | Ok _ -> Log.debug (fun m -> m "%s <- ok (id %s)" op.name id)
-   | Error e -> Log.info (fun m -> m "%s failed (id %s): %a" op.name id Error.pp e));
+   | Error e -> Log.info (fun m -> m "%s failed (id %s): %a" op.name id Error.pp_safe e));
   result
 
 let optional t what = function

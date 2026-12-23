@@ -13,21 +13,23 @@ type state = {
   mutable events : int;
 }
 
-(* A task state satisfying [p], or a direct [Message] answer. *)
-let reached p st =
-  match Task_fold.state st.task with Some state -> p state | None -> st.message <> None
-
-let settled = reached (fun s -> not (Task_state.is_active s))
-let finished = reached Task_state.is_terminal
+(* A terminal task, or a direct [Message] answer. *)
+let finished st =
+  match Task_fold.state st.task with
+  | Some state -> Task_state.is_terminal state
+  | None -> st.message <> None
 
 let ended st = Error (Error.Stream_ended { last_task = Task_fold.task st.task })
 
 (* The end of an exchange: the outcome if the agent is done for now. *)
 let conclude st =
-  match (settled st, Task_fold.task st.task, st.message) with
-  | true, Some task, _ -> Ok (Lifecycle.Outcome.of_task task)
-  | true, None, Some m -> Ok (Lifecycle.Outcome.Message m)
-  | _ -> ended st
+  let outcome =
+    match (Task_fold.task st.task, st.message) with
+    | Some task, _ -> Lifecycle.Outcome.of_task task
+    | None, Some m -> Some (Lifecycle.Outcome.Message m)
+    | None, None -> None
+  in
+  Option.fold outcome ~none:(ended st) ~some:Result.ok
 
 let deliver st ~on_event ev =
   st.task <- Task_fold.apply st.task ev;
@@ -79,7 +81,7 @@ let attempt t (op : _ Op.t) req ~st ~on_event =
       and handle_events = function
         | [] -> loop ()
         | ({ event_type = Some typ; _ } : Sse.event) :: rest when typ <> "message" && typ <> "error" ->
-            Log.debug (fun m -> m "%s: ignoring SSE event of type %S" op.name typ);
+            Log.debug (fun m -> m "%s: ignoring an SSE event of another type" op.name);
             handle_events rest
         | (ev : Sse.event) :: rest ->
             if ev.id <> None then st.last_event_id <- ev.id;
@@ -127,23 +129,36 @@ let run t ?tenant ~accumulate (op : _ Op.t) req ~on_event :
           (resync task_id, false)
       | r -> (r, st.events > before)
   in
-  let rec retry ~attempt:n ~delay result =
+  (* Whether one more attempt, after sleeping [wait], is within the policy's
+     limits. [n] counts the attempts without progress, [total] all of them;
+     time counts from the first interruption. *)
+  let first_interruption = ref None in
+  let allowed ~n ~total ~wait =
+    let now = Eio.Time.Mono.now t.clock in
+    let since = match !first_interruption with Some i -> i | None -> now in
+    first_interruption := Some since;
+    let elapsed = Mtime.Span.to_float_ns (Mtime.span since now) /. 1e9 in
+    n < policy.Reconnect.max_attempts
+    && Option.fold policy.max_total_attempts ~none:true ~some:(fun max -> total < max)
+    && Option.fold policy.max_elapsed ~none:true ~some:(fun max -> elapsed +. wait <= max)
+  in
+  let rec retry ~attempt:n ~total ~delay result =
+    let wait = Float.max delay (Option.value st.retry ~default:0.) in
     match (result, Task_fold.id st.task) with
-    | Error e, Some task_id when resumable e && n < policy.Reconnect.max_attempts ->
-        let wait = Float.max delay (Option.value st.retry ~default:0.) in
+    | Error e, Some task_id when resumable e && allowed ~n ~total ~wait ->
         Log.info (fun m ->
-            m "stream for task %s interrupted (%a); reconnecting in %gs (%d/%d)" task_id Error.pp e
-              wait (n + 1) policy.max_attempts);
+            m "stream for task %a interrupted (%a); reconnecting in %gs (%d/%d)" Task_id.pp task_id
+              Error.pp_safe e wait (n + 1) policy.max_attempts);
         Eio.Time.Mono.sleep t.clock wait;
         let result, progressed = resume task_id in
         let n, delay =
           if progressed then (0, policy.delay)
           else (n + 1, Float.min policy.max_delay (delay *. policy.backoff))
         in
-        retry ~attempt:n ~delay result
+        retry ~attempt:n ~total:(total + 1) ~delay result
     | _ -> result
   in
-  retry ~attempt:0 ~delay:policy.delay (attempt t op req ~st ~on_event)
+  retry ~attempt:0 ~total:0 ~delay:policy.delay (attempt t op req ~st ~on_event)
 
 module Event_stream = struct
   exception Closed

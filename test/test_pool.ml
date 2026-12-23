@@ -54,7 +54,7 @@ let test_not_reused () =
   let c = client "/rpc" in
   let got = ref false in
   Eio.Fiber.first
-    (fun () -> ignore (subscribe_to_task c ~on_event:(fun _ -> got := true) "t-1"))
+    (fun () -> ignore (subscribe_to_task c ~on_event:(fun _ -> got := true) (Task_id.of_string "t-1")))
     (fun () ->
       let rec wait () = if not !got then (Eio.Time.Mono.sleep clock 0.01; wait ()) in
       wait ());
@@ -160,7 +160,7 @@ let test_drain_large_remainder () =
    | Ok _ -> Alcotest.fail "expected Completed"
    | Error e -> Alcotest.fail (Error.to_string e));
   Eio.Time.Mono.sleep clock 0.05;
-  (match get_task c "t-1" with
+  (match get_task c (Task_id.of_string "t-1") with
    | Ok t -> Alcotest.(check bool) "next response intact" true (Task.state t = Task_state.Working)
    | Error e -> Alcotest.fail (Error.to_string e));
   Alcotest.(check int) "served" 2 !served;
