@@ -443,7 +443,9 @@ module Event_stream : sig
 
   val outcome : t -> (Lifecycle.Outcome.t, Error.t) result option
   (** What {!send_streaming_message} would have returned, once {!next} has
-      returned every event; [None] before that and after {!close}. *)
+      returned every event; [None] while it is still open or if closed
+      before completion. The final result remains available after closing
+      a completed stream. *)
 
   val close : t -> unit
   (** Stop reading and release the connection. Idempotent. A {!next}

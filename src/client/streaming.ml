@@ -248,16 +248,19 @@ module Event_stream = struct
     in
     (* A daemon, so that [sw] does not wait for a stream nobody reads. *)
     Eio.Fiber.fork_daemon ~sw (fun () ->
-        (match
-           Eio.Switch.run (fun psw ->
-               t.producer <- Some psw;
-               produce ~on_event)
-         with
-         | r ->
-             t.producer <- None;
-             ignore (Eio.Promise.try_resolve set_ending (Done r))
-         | exception Closed -> t.producer <- None);
-        `Stop_daemon);
+        Fun.protect
+          ~finally:(fun () ->
+            t.producer <- None;
+            ignore (Eio.Promise.try_resolve set_ending Closed_by_caller))
+          (fun () ->
+            (match
+               Eio.Switch.run (fun psw ->
+                   t.producer <- Some psw;
+                   produce ~on_event)
+             with
+             | r -> ignore (Eio.Promise.try_resolve set_ending (Done r))
+             | exception Closed -> ());
+            `Stop_daemon));
     match
       Eio.Fiber.first
         (fun () -> Eio.Promise.await started; Ok t)

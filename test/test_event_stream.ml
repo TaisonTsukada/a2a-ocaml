@@ -88,6 +88,7 @@ let test_outcome_and_end () =
   ignore (ok "second" (Event_stream.next s));
   Alcotest.(check bool) "end" true (ok "end" (Event_stream.next s) = None);
   Alcotest.(check bool) "end again" true (ok "end again" (Event_stream.next s) = None);
+  Event_stream.close s;
   match Event_stream.outcome s with
   | Some (Ok (Outcome.Completed t)) -> Alcotest.(check int) "history" 1 (List.length t.history)
   | _ -> Alcotest.fail "expected Completed"
@@ -119,9 +120,14 @@ let test_switch_release () =
   let agent = T.agent ~clock (fun _ -> Reply.stream [ Step.event (Task (task Working)); Step.hang ]) in
   let client = create ~clock ~transport:(T.transport agent) endpoint in
   (* Leaving the switch without closing the stream must not hang. *)
-  Eio.Switch.run (fun sw ->
+  let stream = Eio.Switch.run (fun sw ->
       let s = ok "open" (open_streaming_message client ~sw (Message.user_text "go")) in
-      ignore (ok "first" (Event_stream.next s)))
+      ignore (ok "first" (Event_stream.next s));
+      s) in
+  Alcotest.(check bool) "closed stream has no next event" true
+    (ok "next after release" (Event_stream.next stream) = None);
+  Alcotest.(check bool) "no outcome after release" true (Event_stream.outcome stream = None);
+  Event_stream.close stream
 
 let test_no_read_ahead () =
   run @@ fun clock ->

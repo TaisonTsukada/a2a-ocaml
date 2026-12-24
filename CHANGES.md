@@ -19,6 +19,7 @@
   `Conversation.resume` preserve and recover accepted interactions.
 - Connection pools bound active requests and total idle connections.
 - Scoped clients report `Client_closed` after their owning switch ends.
+  Released event streams return end-of-stream even when a reader outlives their switch.
 - `Push_notification.create`, `get`, `list` and `delete`. The
   `*_task_push_notification_config(s)` functions are deprecated.
 - Guides in `docs/`, and a sample agent, `examples/echo_agent.ml`.
