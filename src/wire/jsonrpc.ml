@@ -69,11 +69,11 @@ let decode_response ~expected_id (d : 'a D.t) body : ('a, Error.t) result =
   | Error e ->
       Error (Error.Invalid_response (D.error_to_string (D.under "result" e)))
 
-let op ~meth encode decode : _ Op.t =
+let op ~retry ~meth encode decode : _ Op.t =
   let prepare req =
     let id = new_id () in
     let body = Yojson.Safe.to_string (request ~id ~meth (encode req)) in
-    { Op.meth = `POST; path = ""; query = []; body = Some body; content_type = "application/json";
+    { Op.meth = `POST; retry; path = ""; query = []; body = Some body; content_type = "application/json";
       accept = "application/json"; id = Some id; decode = decode_response ~expected_id:id decode;
       error_of_body = None }
   in

@@ -6,7 +6,7 @@ open Types
 (** Where an interaction ended up, from the client's point of view: the
     agent is done, or waiting for the client. *)
 module Outcome : sig
-  type t =
+  type t = private
     | Message of Message.t  (** The agent answered directly, without a task. *)
     | Completed of Task.t
     | Failed of Task.t
@@ -15,6 +15,8 @@ module Outcome : sig
     | Input_required of Task.t
         (** Reply with {!Types.Task.follow_up} to continue. *)
     | Auth_required of Task.t
+
+  val of_message : Message.t -> t
 
   val of_task : Task.t -> t option
   (** [None] while the task is in progress: submitted, working or

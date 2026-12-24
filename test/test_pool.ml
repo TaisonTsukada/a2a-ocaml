@@ -17,13 +17,13 @@ let handler ~clock ~peers ~port (((_, peer), req, body) as conn) =
       reply ()
   | _ -> Test_http.handler ~clock ~port conn
 
-let with_pool f =
+let with_pool ?max_in_flight f =
   Eio_main.run @@ fun env ->
   let clock = Eio.Stdenv.mono_clock env and net = Memory_net.create () in
   Eio.Switch.run @@ fun sw ->
   let peers = ref [] in
   let port = Test_http.serve ~sw net (handler ~clock ~peers) in
-  let transport = Transport.pooled ~sw ~clock net in
+  let transport = Transport.pooled ?max_in_flight ~sw ~clock net in
   let client path = create ~clock ~transport (Uri.of_string (Printf.sprintf "http://127.0.0.1:%d%s" port path)) in
   f ~clock ~client ~connections:(fun () -> List.length !peers)
 
@@ -91,8 +91,12 @@ let test_stale_connection () =
         Eio.Switch.run (fun sw ->
             let flow, _ = Eio.Net.accept ~sw socket in
             incr accepted;
-            let id = Yojson.Safe.Util.(to_string (member "id" (read_request flow))) in
-            let body = Mock.result_envelope ~id (`Assoc [ ("task", Test_http.task_json "t-1" "COMPLETED") ]) in
+            let request = read_request flow in
+            let id = Yojson.Safe.Util.(to_string (member "id" request)) in
+            let result = Test_http.task_json "t-1" "COMPLETED" in
+            let result = if Yojson.Safe.Util.(to_string (member "method" request)) = "GetTask"
+              then result else `Assoc [ ("task", result) ] in
+            let body = Mock.result_envelope ~id result in
             Eio.Flow.copy_string
               (Printf.sprintf "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n%s"
                  (String.length body) body)
@@ -103,7 +107,7 @@ let test_stale_connection () =
   let transport = Transport.pooled ~sw ~clock net in
   let c = create ~clock ~transport (Uri.of_string (Printf.sprintf "http://127.0.0.1:%d/rpc" port)) in
   send c;
-  send c;
+  ignore (ok "get" (get_task c (Task_id.of_string "t-1")));
   Alcotest.(check int) "retried on a new connection" 2 !accepted
 
 (* A stream that ends (terminal task) well before its body does: the rest
@@ -166,8 +170,32 @@ let test_drain_large_remainder () =
   Alcotest.(check int) "served" 2 !served;
   Alcotest.(check int) "drained and reused" 1 !accepted
 
+let test_active_limit () =
+  with_pool ~max_in_flight:1 @@ fun ~clock:_ ~client ~connections ->
+  let c = client "/slow" in
+  Eio.Fiber.both (fun () -> send c) (fun () -> send c);
+  Alcotest.(check int) "serialized requests reuse one connection" 1 (connections ())
+
+let test_idle_limit () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.mono_clock env and net = Memory_net.create () in
+  Eio.Switch.run @@ fun sw ->
+  let peers = ref [] in
+  let port = Test_http.serve ~sw net (handler ~clock ~peers) in
+  let transport = Transport.pooled ~sw ~clock ~max_idle_connections:1 net in
+  let client host = create ~clock ~transport
+      (Uri.of_string (Printf.sprintf "http://%s:%d/rpc" host port)) in
+  let first = client "first.test" and second = client "second.test" in
+  send first;
+  send second;
+  send second;
+  send first;
+  Alcotest.(check int) "only one origin retained" 3 (List.length !peers)
+
 let tests =
   [ ("keep-alive reuse", `Quick, test_reuse);
     ("connections that are not reused", `Quick, test_not_reused);
     ("stale pooled connection", `Quick, test_stale_connection);
-    ("drain a large remainder", `Quick, test_drain_large_remainder) ]
+    ("drain a large remainder", `Quick, test_drain_large_remainder);
+    ("active connection limit", `Quick, test_active_limit);
+    ("total idle connection limit", `Quick, test_idle_limit) ]

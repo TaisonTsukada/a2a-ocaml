@@ -39,3 +39,20 @@ let ask_parts t parts =
   Ok (record t outcome, outcome)
 
 let ask t text = ask_parts t [ Part.text text ]
+
+let resume t error =
+  match Error.delivery_state error with
+  | Error.Not_sent | Possibly_sent -> Error error
+  | Accepted previous ->
+      let settled =
+        Client.wait_for_task t.client ?poll:t.poll ~timeout:t.timeout previous.id
+      in
+      let* task = Result.map_error (fun e ->
+          let delivery = match Error.delivery_state e with
+            | Accepted _ as delivery -> delivery
+            | _ -> Error.Accepted previous
+          in
+          Error.with_delivery ?message_id:(Error.message_id error) delivery e) settled in
+      match Lifecycle.Outcome.of_task task with
+      | Some outcome -> Ok (record t outcome, outcome)
+      | None -> Error (Error.Poll_timeout { last_task = Some task })

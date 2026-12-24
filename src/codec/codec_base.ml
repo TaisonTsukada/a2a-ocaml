@@ -100,8 +100,13 @@ module Objects (F : FORMAT) = struct
     let* parts = D.list_field "parts" F.part kvs in
     let* metadata = meta_field "metadata" kvs in
     let* extensions = D.list_field "extensions" D.string kvs in
-    let* reference_task_ids = D.list_field "referenceTaskIds" D.string kvs in
-    let reference_task_ids = List.map Task_id.of_string reference_task_ids in
+    let decode_task_id j =
+      let* s = D.string j in
+      match Task_id.of_string_opt s with
+      | Some id -> Ok id
+      | None -> D.fail "must not be empty"
+    in
+    let* reference_task_ids = D.list_field "referenceTaskIds" decode_task_id kvs in
     Ok
       { Message.message_id; context_id; task_id; role; parts; metadata;
         extensions; reference_task_ids }

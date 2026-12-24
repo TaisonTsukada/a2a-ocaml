@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![opam](https://img.shields.io/opam/v/a2a-client.svg)](https://opam.ocaml.org/packages/a2a-client/)
 [![A2A](https://img.shields.io/badge/A2A-v1.0%20%7C%20v0.3-green.svg)](https://github.com/a2aproject/A2A/blob/v1.0.1/docs/specification.md)
-![OCaml](https://img.shields.io/badge/OCaml-%E2%89%A5%205.1-orange.svg)
+![OCaml](https://img.shields.io/badge/OCaml-%E2%89%A5%205.2-orange.svg)
 
 A type-safe OCaml SDK and client library for the [Agent2Agent (A2A) Protocol](https://github.com/a2aproject/A2A), for connecting OCaml applications to AI agents.
 
@@ -21,13 +21,14 @@ Built for OCaml 5 with [Eio](https://github.com/ocaml-multicore/eio) and [cohttp
 - **No exceptions on bad input**: every operation returns a `result`. Malformed JSON, schema violations and mismatched JSON-RPC ids become `Error`s that include the JSON path of the problem.
 - **Incremental SSE streaming**: each event reaches your callback as soon as it arrives, whatever the TCP chunking. Status and artifact updates are folded into a final `Task`.
 - **Stream resumption**: an optional reconnect policy, with limits on attempts and time, re-attaches a broken stream with `SubscribeToTask` (sending `Last-Event-ID`), with backoff, and falls back to `GetTask` if the task ended meanwhile.
+- **Safe recovery**: operations that can change agent state are never silently repeated after an ambiguous network failure. Delivery state and known tasks remain available on errors.
 - **Connection reuse**: `Transport.pooled` keeps HTTP/1.1 connections alive between requests, scoped to an Eio `Switch`.
 - **Conversations**: `Conversation` carries the context and task ids from one turn to the next.
 - **Task lifecycle helpers**: an `Outcome` variant (`Completed`, `Failed`, `Input_required`, …), bounded polling with backoff, and follow-up messages that keep the `taskId` and `contextId`.
 - **HTTPS out of the box**: certificates are checked against the system's trust store.
 - **Eio inside, optional outside**: `with_client` runs the event loop for you, `connect_env` fits into an Eio program. Timeouts, cancellation and guaranteed connection cleanup use `Switch`. No Lwt or Async.
 - **Pluggable transport**: the HTTP layer is a single function type, so you can reuse your own HTTP stack or a mock.
-- **Careful with secrets**: credentials given to `connect` and the like are not sent to another origin than the one you connected to unless you allow it, and logs (via `Logs`) never contain headers, credentials, message bodies or agent error texts.
+- **Careful with secrets**: connections discovered through `connect` and the entry points stay on the original origin unless explicitly trusted. Logs contain only origins, operation names, request ids and safe error summaries.
 
 ## Installation
 
@@ -48,7 +49,7 @@ Then add the library to your `dune` file:
  (libraries a2a-client))
 ```
 
-**Requirements:** OCaml ≥ 5.1, eio ≥ 1.6, cohttp-eio ≥ 6.2.1, yojson ≥ 3.0.
+**Requirements:** OCaml ≥ 5.2, eio ≥ 1.6, cohttp-eio ≥ 6.2.1, yojson ≥ 3.0.
 
 ## Quick start
 

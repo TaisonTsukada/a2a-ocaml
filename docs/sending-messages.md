@@ -19,12 +19,13 @@ let research company =
   | Ok (Completed task) -> Ok (String.concat "\n" (List.map Artifact.text task.artifacts))
   | Ok (Input_required _ | Auth_required _) -> Error "the agent needs something"
   | Ok (Failed _ | Rejected _ | Canceled _) -> Error "no result"
-  | Error (Poll_timeout { last_task = Some task }) ->
-      Error ("still running: " ^ Task_id.to_string task.id)
-  | Error e -> Error (Error.to_string e)
+  | Error e -> (
+      match Error.delivery_state e with
+      | Error.Accepted task -> Error ("known task: " ^ Task_id.to_string task.id)
+      | Not_sent | Possibly_sent -> Error (Error.to_string e))
 ```
 
-- `~timeout` is mandatory, so polling cannot run forever.
+- `~timeout` is mandatory. A finite value bounds the entire interaction.
 - `~poll:(Poll.make ~interval ~backoff ~max_interval ())` sets the pace: the delay starts at `interval` (default 1 s), grows by `backoff` (default 1.5×) and is capped at `max_interval` (default 10 s).
 - `wait_for_task client ~timeout task_id` polls a task that already exists.
 

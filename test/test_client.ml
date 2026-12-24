@@ -31,7 +31,7 @@ let header name (req : Transport.request) = Transport.header name req.headers
 
 let expect_error name pred = function
   | Ok _ -> Alcotest.failf "%s: expected an error" name
-  | Error e -> if not (pred e) then Alcotest.failf "%s: unexpected error %s" name (Error.to_string e)
+  | Error e -> if not (pred (Error.cause e)) then Alcotest.failf "%s: unexpected error %s" name (Error.to_string e)
 
 let ok name = function
   | Ok v -> v
@@ -135,7 +135,7 @@ let test_invalid_responses () =
              (`Assoc [ ("task", `Assoc [ ("id", `String "t"); ("status", `Assoc [ ("state", `String "BOGUS") ]) ]) ])))
   in
   let client = create ~clock ~transport endpoint in
-  match send_text client "x" with
+  match send_text client "x" |> Result.map_error Error.cause with
   | Error (Error.Invalid_response msg) ->
       Alcotest.(check bool) "path in message" true
         (Test_codec.contains ~sub:"$.result.task.status.state" msg)
@@ -145,7 +145,7 @@ let test_transport_failure () =
   run @@ fun clock ->
   let failure_on_connect name exn expected =
     let transport : Transport.t = fun ~sw:_ _ -> raise exn in
-    match send_text (create ~clock ~transport endpoint) "x" with
+    match send_text (create ~clock ~transport endpoint) "x" |> Result.map_error Error.cause with
     | Error (Error.Transport_error { failure; exn = e; message }) ->
         Alcotest.(check string) name
           (Error.Transport_failure.to_string expected)
@@ -426,7 +426,7 @@ let test_streaming_disconnect () =
   in
   let n = ref 0 in
   (match send_streaming_message (create ~clock ~transport endpoint) ~on_event:(fun _ -> incr n) (Message.user_text "x") with
-   | Error (Error.Stream_ended { last_task = Some t }) ->
+   | Error (Error.Interaction_failed { delivery = Accepted t; cause = Stream_ended _; _ }) ->
        Alcotest.(check bool) "last known state" true (Task.state t = Task_state.Working)
    | _ -> Alcotest.fail "expected Stream_ended");
   Alcotest.(check int) "partial event not delivered" 2 !n;

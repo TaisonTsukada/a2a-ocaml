@@ -52,21 +52,15 @@ let ask_streaming chat text ~on_event =
   Ok (Conversation.record chat outcome, outcome)
 ```
 
-## After a timeout
+## Recover after a failed turn
 
-When a turn ends in `Poll_timeout` or `Stream_ended`, the task may still be running. Asking again would start a second one. Wait for the first, and `record` how it ended:
+An interaction can fail after the agent has accepted a message. Recover an accepted task through `Conversation.resume`:
 
 ```ocaml
 let ask_patiently chat text =
   match Conversation.ask chat text with
-  | Error (Poll_timeout { last_task = Some task } | Stream_ended { last_task = Some task }) -> (
-      let* task = wait_for_task client ~timeout:600. task.id in
-      match Outcome.of_task task with
-      | Some outcome -> Ok (Conversation.record chat outcome, outcome)
-      | None -> Error (Error.Poll_timeout { last_task = Some task }))
+  | Error e -> Conversation.resume chat e
   | result -> result
 ```
 
-## Without `Conversation`
-
-`Task.follow_up_text task "…"` makes a message that continues a task, and `send_text` takes `~context_id` and `~task_id`.
+`resume` polls a known task and records the outcome. When there is no known task it returns the original error. Use [delivery state](error-handling.md#is-it-safe-to-send-again) to determine whether a new send is safe; keep the original message id for ambiguous failures.

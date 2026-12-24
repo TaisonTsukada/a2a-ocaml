@@ -7,4 +7,4 @@ let () =
       ("http", Test_http.tests); ("v0.3", Test_v0_3.tests);
       ("safety", Test_safety.tests); ("conversation", Test_conversation.tests);
       ("entry points", Test_entry.tests); ("tls", Test_tls.tests);
-      ("properties", Test_properties.tests) ]
+      ("properties", Test_properties.tests); ("hardening", Test_hardening.tests) ]

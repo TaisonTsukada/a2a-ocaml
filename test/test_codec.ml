@@ -295,7 +295,7 @@ let test_protocol () =
   Alcotest.(check bool) "0.3 over REST is not a protocol" true
     (Protocol.make V0_3 Http_json = None);
   Alcotest.(check bool) "1.0 over REST" true (Protocol.make V1_0 Http_json = Some (V1_0 Http_json));
-  Alcotest.check_raises "Poll.make" (Invalid_argument "Poll.make: need interval > 0 and backoff >= 1")
+  Alcotest.check_raises "Poll.make" (Invalid_argument "Poll.make: need positive interval and max_interval, and backoff >= 1")
     (fun () -> ignore (Poll.make ~interval:0. ()))
 
 let tests =

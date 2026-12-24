@@ -6,9 +6,15 @@ let protocol_version = Protocol_version.(to_string V1_0)
 let send_message_request t ?tenant ?configuration ?metadata message =
   { Send_message_request.tenant = with_tenant t tenant; message; configuration; metadata }
 
+let record_message_failure (message : Message.t) result =
+  Result.map_error (fun e ->
+      match Error.delivery_state e with
+      | Not_sent -> e
+      | delivery -> Error.with_delivery ?message_id:message.message_id delivery e) result
+
 let send_message t ?tenant ?configuration ?metadata message =
   let req = send_message_request t ?tenant ?configuration ?metadata message in
-  call t t.wire.send_message req
+  record_message_failure message (call t t.wire.send_message req)
 
 let send_text t ?context_id ?task_id ?configuration ?metadata text =
   send_message t ?configuration ?metadata (Message.user_text ?context_id ?task_id text)
@@ -65,27 +71,50 @@ module Event_stream = Streaming.Event_stream
 let send_streaming_message t ?tenant ?configuration ?metadata ?(accumulate = true)
     ?(on_event = ignore) message =
   let req = send_message_request t ?tenant ?configuration ?metadata message in
-  Streaming.run t ?tenant ~accumulate t.wire.send_streaming_message req ~on_event
+  record_message_failure message
+    (Streaming.run t ?tenant ~accumulate t.wire.send_streaming_message req ~on_event)
 
 let subscribe_to_task t ?tenant ?(accumulate = true) ?(on_event = ignore) id =
   let req = { Subscribe_to_task_request.tenant = with_tenant t tenant; id } in
-  Streaming.run t ?tenant ~accumulate t.wire.subscribe_to_task req ~on_event
+  Streaming.run t ?tenant ~expected_task_id:id ~accumulate t.wire.subscribe_to_task req ~on_event
 
 let open_streaming_message t ~sw ?tenant ?configuration ?metadata ?(accumulate = true) message =
+  let* () = ensure_open t in
   let req = send_message_request t ?tenant ?configuration ?metadata message in
-  Event_stream.open_ ~sw (Streaming.run t ?tenant ~accumulate t.wire.send_streaming_message req)
+  Event_stream.open_ ~sw (fun ~on_event ->
+      record_message_failure message
+        (Streaming.run t ?tenant ~accumulate t.wire.send_streaming_message req ~on_event))
 
 let open_task_subscription t ~sw ?tenant ?(accumulate = true) id =
+  let* () = ensure_open t in
   let req = { Subscribe_to_task_request.tenant = with_tenant t tenant; id } in
-  Event_stream.open_ ~sw (Streaming.run t ?tenant ~accumulate t.wire.subscribe_to_task req)
+  Event_stream.open_ ~sw (Streaming.run t ?tenant ~expected_task_id:id ~accumulate t.wire.subscribe_to_task req)
 
 (* Fetch until the task settles. *)
 let poll_task ~clock (policy : Poll.t) ~last fetch =
   let rec loop delay =
-    let* task = fetch () in
+    let* task =
+      match fetch () with
+      | Ok task -> Ok task
+      | Error e ->
+          Error (match !last with
+            | Some task -> Error.with_delivery (Accepted task) e
+            | None -> e)
+    in
+    let* task =
+      match !last with
+      | Some previous -> (
+          match previous.context_id, task.Task.context_id with
+          | Some expected, Some actual when not (Context_id.equal expected actual) ->
+              Error (Error.with_delivery (Accepted previous)
+                       (Error.Invalid_response "poll changed context id"))
+          | Some context, None -> Ok { task with context_id = Some context }
+          | _ -> Ok task)
+      | None -> Ok task
+    in
     last := Some task;
     match Lifecycle.Outcome.of_task task with
-    | Some outcome -> Ok outcome
+    | Some outcome -> Ok (task, outcome)
     | None ->
         Eio.Time.Mono.sleep clock delay;
         loop (Float.min policy.max_interval (delay *. policy.backoff))
@@ -95,30 +124,33 @@ let poll_task ~clock (policy : Poll.t) ~last fetch =
 (* Run [f] for at most [timeout] seconds; on expiry, report the last task
    [f] saw. *)
 let with_poll_timeout t ~timeout f =
+  let* () = ensure_open t in
   let last = ref None in
-  match Eio.Time.Timeout.run (Eio.Time.Timeout.seconds t.clock timeout) (fun () -> Ok (f ~last)) with
-  | Ok r -> r
-  | Error `Timeout -> Error (Error.Poll_timeout { last_task = !last })
+  if Float.is_nan timeout || timeout <= 0. then invalid_arg "timeout must be positive";
+  if timeout = Float.infinity then f ~last
+  else match Eio.Time.Timeout.run (Eio.Time.Timeout.seconds t.clock timeout) (fun () -> Ok (f ~last)) with
+    | Ok r -> r
+    | Error `Timeout -> Error (Error.Poll_timeout { last_task = !last })
 
 let wait_for_task t ?tenant ?history_length ?(poll = Poll.default) ~timeout id =
   with_poll_timeout t ~timeout @@ fun ~last ->
-  let* outcome =
-    poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length id)
-  in
-  Ok (Option.get (Lifecycle.Outcome.task outcome))
+  Result.map fst (poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length id))
 
 let send_message_and_wait t ?tenant ?configuration ?metadata ?history_length
     ?(poll = Poll.default) ~timeout message =
-  with_poll_timeout t ~timeout @@ fun ~last ->
-  let* resp = send_message t ?tenant ?configuration ?metadata message in
-  match resp with
-  | Send_message_response.Message m -> Ok (Lifecycle.Outcome.Message m)
-  | Task task -> (
-      match Lifecycle.Outcome.of_task task with
-      | Some outcome -> Ok outcome
-      | None ->
-          last := Some task;
-          poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length task.id))
+  let result =
+    with_poll_timeout t ~timeout @@ fun ~last ->
+    let* resp = send_message t ?tenant ?configuration ?metadata message in
+    match resp with
+    | Send_message_response.Message m -> Ok (Lifecycle.Outcome.of_message m)
+    | Task task -> (
+        match Lifecycle.Outcome.of_task task with
+        | Some outcome -> Ok outcome
+        | None ->
+            last := Some task;
+            Result.map snd (poll_task ~clock:t.clock poll ~last (fun () -> get_task t ?tenant ?history_length task.id)))
+  in
+  record_message_failure message result
 
 let send_text_and_wait t ?tenant ?context_id ?task_id ?configuration ?metadata ?history_length
     ?poll ~timeout text =
@@ -135,15 +167,17 @@ let agent_card_uri base =
 
 let fetch_agent_card ?(auth = Auth.none) ?(headers = []) ?(timeout = default_timeout)
     ?(max_response_size = default_max_response_size) ~clock ~transport base =
+  let* () = validate_url base in
   let clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t) in
   let uri = agent_card_uri base in
   Log.debug (fun m -> m "GET %s" (redact_uri uri));
   with_timeout clock (Some timeout) "fetching Agent Card" @@ fun () ->
   Eio.Switch.run @@ fun sw ->
+  let* auth = auth_headers auth in
   let req =
-    { Transport.meth = `GET; uri;
+    { Transport.meth = `GET; retry = Read_only; uri;
       headers = [ ("Accept", "application/json"); ("A2A-Version", protocol_version) ]
-        @ headers @ Auth.get auth;
+        @ headers @ auth;
       body = None }
   in
   let* resp = send transport ~sw "fetching Agent Card" req in
@@ -193,14 +227,16 @@ let rebase_endpoint ~onto url =
   let url = Uri.with_host url (Uri.host onto) in
   Uri.with_port url (Uri.port onto)
 
-let of_agent_card ?auth ?headers ?extensions ?timeout ?stream_idle_timeout
+let of_agent_card ?scope ?config ?auth ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?(rewrite_endpoint = Fun.id)
     ~clock ~transport (card : Agent_card.t) =
+  let* () = ensure_scope scope in
   let* iface, protocol = select ?protocol_version ?bindings card in
   let endpoint = rewrite_endpoint iface.url in
+  let* () = validate_url endpoint in
   Log.debug (fun m -> m "using %a at %s" Protocol.pp protocol (redact_uri endpoint));
   Ok
-    (create ?auth ?headers ?tenant:iface.tenant ?extensions ?timeout ?stream_idle_timeout
+    (create ?scope ?config ?auth ?headers ?tenant:iface.tenant ?extensions ?timeout ?stream_idle_timeout
        ?max_response_size ?reconnect ~card ~protocol ~clock ~transport endpoint)
 
 let default_port u =
@@ -218,22 +254,18 @@ let same_origin a b =
   in
   origin a = origin b
 
-let credential_headers = [ "authorization"; "proxy-authorization"; "cookie"; "x-api-key" ]
-
-let has_credentials ~auth ~headers =
-  (not (Auth.is_none auth))
-  || List.exists (fun (k, _) -> List.mem (String.lowercase_ascii k) credential_headers) headers
-
-let connect ?(auth = Auth.none) ?(card_auth = auth) ?(headers = []) ?extensions ?timeout
+let connect ?scope ?config ?(auth = Auth.none) ?(card_auth = auth) ?card_headers ?(headers = []) ?extensions ?timeout
     ?stream_idle_timeout ?max_response_size ?reconnect ?protocol_version ?bindings
     ?rewrite_endpoint ?(trust_endpoint = fun _ -> false) ~clock ~transport base =
+  let* () = ensure_scope scope in
+  let config = Config.resolve ?config ?timeout ?stream_idle_timeout ?max_response_size ?reconnect () in
   let* card =
-    fetch_agent_card ~auth:card_auth ~headers ?timeout ?max_response_size ~clock ~transport base
+    fetch_agent_card ~auth:card_auth ~headers:(Option.value card_headers ~default:headers) ~timeout:config.timeout
+      ~max_response_size:config.max_response_size ~clock ~transport base
   in
   let* t =
-    of_agent_card ~auth ~headers ?extensions ?timeout ?stream_idle_timeout ?max_response_size
-      ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ~clock ~transport card
+    of_agent_card ?scope ~config ~auth ~headers ?extensions ?protocol_version ?bindings ?rewrite_endpoint ~clock ~transport card
   in
-  if same_origin base t.endpoint || (not (has_credentials ~auth ~headers)) || trust_endpoint t.endpoint
+  if same_origin base t.endpoint || trust_endpoint t.endpoint
   then Ok t
   else Error (Error.Untrusted_endpoint { card = base; endpoint = t.endpoint })

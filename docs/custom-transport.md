@@ -6,7 +6,7 @@ A transport is a function from a request to a response:
 type transport = sw:Eio.Switch.t -> Transport.request -> Transport.response
 ```
 
-Pass one to `connect` or `create` to reuse your own HTTP stack, or to add proxies or tracing. Attach any connection you open to `sw`, and keep the response body readable until `sw` is released. A failure is an exception, which the client returns as a `Transport_error`; `Eio.Net` errors are classified, others are `Other`.
+Pass one to `connect` or `create` to reuse your own HTTP stack, or to add proxies or tracing. Attach any connection you open to `sw`, and keep the response body readable until `sw` is released. A failure is an exception, which the client returns as a `Transport_error` (available through `Error.cause`). `Eio.Net` errors are classified, others are `Other`. Only report connection or name-resolution failures before sending any part of the request. The request's `retry` field indicates whether the A2A operation is read-only and can be repeated after an ambiguous failure. Custom transports must honor `Never` to avoid duplicate side effects.
 
 ```ocaml
 let traced (transport : Transport.t) : Transport.t =

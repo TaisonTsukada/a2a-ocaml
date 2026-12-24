@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, OCaml ${{ matrix.ocaml }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            ocaml: '5.2'
+            minimum: true
+          - os: ubuntu-latest
+            ocaml: '5'
+            minimum: false
+          - os: macos-latest
+            ocaml: '5'
+            minimum: false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml }}
+      - name: Install dependencies
+        if: ${{ !matrix.minimum }}
+        run: opam install . --deps-only --with-test --with-doc -y
+      - name: Install minimum supported dependencies
+        if: matrix.minimum
+        run: |
+          for package in \
+            eio.1.6 eio_main.1.6 cstruct.6.0.1 \
+            cohttp.6.2.1 cohttp-eio.6.2.1 http.6.2.1 \
+            uri.4.0.0 yojson.3.0.0 base64.3.3.0 ptime.1.2.0 \
+            uuidm.0.9.10 logs.0.7.0 mtime.2.1.0 \
+            tls.2.1.1 tls-eio.2.1.1 ca-certs.1.0.1 \
+            mirage-crypto-rng.1.2.0 x509.1.0.6 domain-name.0.4.1 ipaddr.5.6.0 \
+            qcheck-core.0.91 qcheck-alcotest.0.91
+          do
+            opam pin add --no-action --yes --kind=version "${package%%.*}" "${package#*.}"
+          done
+          opam install . --deps-only --with-test --with-doc -y
+      - run: opam exec -- dune build @all @doc
+      - run: opam exec -- dune runtest
+      - run: opam lint a2a-client.opam
+
+  interop:
+    name: Interop (SDK ${{ matrix.sdk }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: '1.4.1'
+            protocol: v1
+          - sdk: '0.3.25'
+            protocol: v0_3
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: '5'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: opam install . --deps-only -y
+      - run: pip install "a2a-sdk[http-server]==${{ matrix.sdk }}" uvicorn
+      - run: opam exec -- bash interop/run.sh "${{ matrix.protocol }}"

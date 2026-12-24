@@ -6,14 +6,15 @@
     wire format: requests and results use the same types either way.
 
     All operations return [result]s; network failures, timeouts and
-    malformed responses never raise. Eio cancellation propagates as usual
+    malformed responses never raise. User callbacks and invalid configuration
+    can raise. Eio cancellation propagates as usual
     and closes the underlying connection. *)
 
 open Types
 
 val src : Logs.src
 (** Log source ["a2a-client"]. Logs contain method names, request ids,
-    task ids, redacted URLs (no userinfo/query) and the kind of errors
+    origins (scheme, host and port) and the kind of errors
     ({!Error.pp_safe}): never headers, credentials, message bodies or
     texts the agent sent. *)
 
@@ -64,7 +65,7 @@ module Reconnect : sig
       that receives events resets the count.
 
       An agent that sends a snapshot and hangs up every time is therefore
-      retried forever, unless one of these limits is set (default: none).
+      retried until a whole-call limit is reached (defaults: 50 attempts and 3600 seconds).
       [max_total_attempts] bounds the attempts of one streaming call,
       whether or not they received events. [max_elapsed] is in seconds
       since the call's stream was first interrupted: no attempt starts
@@ -97,12 +98,29 @@ module Poll : sig
   val make : ?interval:float -> ?max_interval:float -> ?backoff:float -> unit -> t
   (** Sleep [interval] seconds (default 1) between polls, multiplied by
       [backoff] (default 1.5) each time, up to [max_interval] (default 10).
-      Raises [Invalid_argument] if [interval <= 0] or [backoff < 1]. *)
+      Raises [Invalid_argument] for non-finite values, non-positive intervals
+      or [backoff < 1]. *)
+end
+
+(** Shared operational settings. Per-call connection options override these defaults. *)
+module Config : sig
+  type t
+
+  val make :
+    ?timeout:float -> ?stream_idle_timeout:float -> ?max_response_size:int ->
+    ?max_stream_bytes:int -> ?reconnect:Reconnect.t -> unit -> t
+  (** Positive timeouts and size limits. [max_stream_bytes] bounds the total
+      bytes read from a streaming interaction, including reconnections
+      (default 64 MiB). [Float.infinity] disables a timeout. *)
+
+  val default : t
 end
 
 type t
 
 val create :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
   ?headers:(string * string) list ->
   ?tenant:string ->
@@ -125,6 +143,8 @@ val create :
       [V1_0 Http_json], operation paths such as [/message:send] are
       appended to [endpoint].
 
+    @param scope when present, operations return [Client_closed] after
+      that switch is released.
     @param headers extra HTTP headers on every request.
     @param tenant sent as [tenant] in every request (spec §8.3.2). Not
       part of protocol 0.3, where it is not sent.
@@ -142,8 +162,11 @@ val create :
       refused locally with [Unsupported_capability]. *)
 
 val connect :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
   ?card_auth:Auth.t ->
+  ?card_headers:(string * string) list ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
   ?timeout:float ->
@@ -159,17 +182,14 @@ val connect :
   Uri.t ->
   (t, Error.t) result
 (** [connect base_url] is {!fetch_agent_card} then {!of_agent_card}, and
-    keeps credentials on the origin (scheme, host and port) of [base_url]:
-    if the Agent Card names an endpoint on another origin, the result is
-    [Error (Untrusted_endpoint _)] rather than a client that would send
-    them there. Credentials are [auth], and [headers] named
-    [Authorization], [Proxy-Authorization], [Cookie] or [X-API-Key]; use
-    [auth] for any other secret. Without credentials, any endpoint will do;
-    see {!with_headers} before adding some later.
+    only permits the origin (scheme, host and port) of [base_url] by default.
+    If the Agent Card names another origin, returns [Untrusted_endpoint]
+    unless [trust_endpoint] accepts it, even without credentials.
 
     @param card_auth credentials for fetching the Agent Card. Default:
       [auth].
-    @param trust_endpoint whether credentials may be sent to this endpoint
+    @param card_headers headers for discovery only. Defaults to [headers].
+    @param trust_endpoint whether requests may be sent to this endpoint
       on another origin, e.g.
       [fun u -> Uri.host u = Some "api.example.com"]. It is given the
       endpoint after [rewrite_endpoint]. Default: never. *)
@@ -188,9 +208,8 @@ val with_headers : t -> (string * string) list -> t
     client is a plain value: this allocates no connection, and [client]
     itself is unchanged.
 
-    The headers go to {!endpoint} wherever that is: the origin check of
-    {!connect} has already happened. Give credentials to {!connect}, or
-    check the endpoint before adding them here. *)
+    The endpoint is fixed at construction, including the trust check of
+    {!connect}. *)
 
 val protocol : t -> Protocol.t
 (** The protocol version and binding this client speaks. *)
@@ -229,6 +248,8 @@ val select_interface :
     version. Other protocol versions and bindings are never used. *)
 
 val of_agent_card :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
@@ -272,7 +293,8 @@ val send_message :
   Message.t ->
   (Send_message_response.t, Error.t) result
 (** [SendMessage]. The agent answers with a [Message] or a [Task] that may
-    still be in progress. *)
+    still be in progress. Use [Error.delivery_state], [Error.message_id]
+    and [Error.cause] to inspect a failed exchange. *)
 
 val send_text :
   t ->
@@ -373,7 +395,8 @@ val delete_task_push_notification_config :
     folded in ({!Lifecycle.apply}). The stream ends normally after a
     [Message], when the task reaches a terminal state, or when the server
     closes it while the task is interrupted (input/auth required). Any
-    other close is [Error (Stream_ended _)] carrying the last known task,
+    other close has [Stream_ended] as its underlying error. When a task is
+    known, [Error.delivery_state] returns [Accepted task],
     so the caller can resume with {!subscribe_to_task} or
     {!wait_for_task}, unless the client was created with a {!Reconnect}
     policy, which does that itself.
@@ -381,8 +404,9 @@ val delete_task_push_notification_config :
     [accumulate] (default [true]) folds history and artifacts into that
     task. With [false], only its id, context, status and metadata are
     tracked: the outcome's task has empty [history] and [artifacts], and
-    memory stays constant however long the stream. Use it when you
-    consume the events themselves. *)
+    history and artifacts do not accumulate. All streams have a byte
+    budget ([Config.make]). Use [accumulate:false] when you consume the
+    events themselves. *)
 
 val send_streaming_message :
   t ->
@@ -480,7 +504,8 @@ val send_message_and_wait :
   (Lifecycle.Outcome.t, Error.t) result
 (** [send_message], then poll as {!wait_for_task} if the agent returned a
     task that is still in progress. [timeout] bounds the whole
-    interaction. *)
+    interaction. On failure after obtaining a task, [Error.delivery_state]
+    is [Accepted] with the last known task. *)
 
 val send_text_and_wait :
   t ->

@@ -115,7 +115,7 @@ let test_timeout_and_cancel () =
       wait ());
   Alcotest.(check int) "received the first event, then cancelled" 1 !got;
   let dead = create ~clock ~transport (Uri.of_string "http://127.0.0.1:1/rpc") in
-  match send_text dead "x" with
+  match send_text dead "x" |> Result.map_error Error.cause with
   | Error (Error.Transport_error _) -> ()
   | _ -> Alcotest.fail "expected Transport_error"
 
@@ -125,7 +125,7 @@ let test_https_without_tls () =
     create ~clock:(Eio.Stdenv.mono_clock env) ~transport:(Transport.cohttp (Memory_net.create ()))
       (Uri.of_string "https://user:SECRET@agent.invalid/rpc?token=SECRET")
   in
-  match send_text client "x" with
+  match send_text client "x" |> Result.map_error Error.cause with
   | Error (Error.Transport_error { message; failure = Other; _ } as e) ->
       Alcotest.(check bool) "explains" true (Test_codec.contains ~sub:"TLS" message);
       Alcotest.(check bool) "no credentials in error" false

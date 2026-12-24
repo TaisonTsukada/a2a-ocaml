@@ -84,8 +84,8 @@ let test_origin () =
   refused "other port" (attempt ~auth "https://agent.test:8443/rpc");
   refused "downgrade to http" (attempt ~auth "http://agent.test/rpc");
   refused "downgrade on the same port" (attempt ~auth "http://agent.test:443/rpc");
-  allowed "nothing to leak" (attempt other);
-  allowed "ordinary header" (attempt ~headers:[ ("X-Source", "svc") ] other);
+  refused "without authentication" (attempt other);
+  refused "ordinary header" (attempt ~headers:[ ("X-Source", "svc") ] other);
   refused "Authorization header" (attempt ~headers:[ ("AUTHORIZATION", "Basic x") ] other);
   refused "cookie" (attempt ~headers:[ ("cookie", "s=1") ] other);
   refused "dynamic auth" (attempt ~auth:(Auth.dynamic (fun () -> [])) other);
@@ -98,7 +98,31 @@ let test_origin () =
   let _, req = attempt ~auth "https://agent.test/rpc" in
   Alcotest.(check (option string)) "auth by default" (Some "Bearer tok") (header "authorization" req)
 
+let test_header_scopes_and_log_origin () =
+  check_logs "origin and identifiers" ~mentions:"agent.test" (fun () ->
+      run @@ fun clock ->
+      let transport, recorder = Mock.transport ~clock (fun req ->
+          match req.meth with
+          | `GET -> Mock.json_reply (card_for ("https://agent.test/" ^ secret))
+          | _ -> Mock.json_reply
+              (Mock.result_envelope ~id:(Mock.request_id req)
+                 (`Assoc [ ("task", task_json secret "COMPLETED") ]))) in
+      let client = ok "connect"
+          (connect ~clock ~transport ~card_auth:(Auth.bearer "card-token")
+             ~card_headers:[ ("X-Card", "card-value") ]
+             ~auth:(Auth.bearer "agent-token") ~headers:[ ("X-Agent", "agent-value") ]
+             (Uri.of_string ("https://agent.test/" ^ secret ^ "?q=" ^ secret))) in
+      ignore (ok "send" (send_text client "hi"));
+      match List.rev recorder.requests with
+      | [ card; send ] ->
+          Alcotest.(check (option string)) "card authorization" (Some "Bearer card-token") (header "authorization" card);
+          Alcotest.(check (option string)) "agent authorization" (Some "Bearer agent-token") (header "authorization" send);
+          Alcotest.(check (option string)) "no agent header on card" None (header "x-agent" card);
+          Alcotest.(check (option string)) "no card header on agent" None (header "x-card" send)
+      | _ -> Alcotest.fail "expected discovery and sending")
+
 let tests =
   [ ("agent texts are not logged", `Quick, test_agent_text_not_logged);
     ("agent texts are not logged (streams)", `Quick, test_stream_text_not_logged);
-    ("credentials stay on their origin", `Quick, test_origin) ]
+    ("credentials stay on their origin", `Quick, test_origin);
+    ("header scopes and origin-only logging", `Quick, test_header_scopes_and_log_origin) ]

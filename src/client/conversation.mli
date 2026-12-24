@@ -6,8 +6,8 @@
 
     A conversation is a plain value: {!ask} returns the conversation to go
     on with, and an earlier value can be used again. Do so after an error
-    only if the message was not sent; after [Poll_timeout] or [Stream_ended]
-    the task may still be running, see {!record}.
+    only if [Error.delivery_state] is [Not_sent]. For [Accepted task],
+    recover the existing turn with {!resume}.
 
     {[
       let chat = Conversation.create ~timeout:60. client in
@@ -29,6 +29,10 @@ val ask : t -> string -> (t * Lifecycle.Outcome.t, Error.t) result
 
 val ask_parts : t -> Part.t list -> (t * Lifecycle.Outcome.t, Error.t) result
 
+val resume : t -> Error.t -> (t * Lifecycle.Outcome.t, Error.t) result
+(** Recover a turn of this conversation whose error carries [Accepted task] by polling that task
+    and recording its outcome. Errors without a known task are returned. *)
+
 val context_id : t -> Context_id.t option
 (** [None] until the agent has assigned one. *)
 
@@ -40,7 +44,7 @@ val open_task : t -> Task.t option
 
     {!ask_parts} is {!message}, {!Client.send_message_and_wait} and
     {!record}. Combine them yourself to stream a turn, or to record the task
-    of a turn that ended in [Poll_timeout] once it has settled. *)
+    of a turn that failed once it has settled. *)
 
 val message : t -> Part.t list -> Message.t
 (** The next message of the conversation. *)

@@ -144,4 +144,5 @@ let () =
   Eio_main.run (fun env ->
       run ~clock:(Eio.Stdenv.mono_clock env) ~transport:(Transport.cohttp (Eio.Stdenv.net env))
         (Uri.of_string base));
+  check_conversation base;
   finish ()

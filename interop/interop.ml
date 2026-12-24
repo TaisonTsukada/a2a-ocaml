@@ -82,7 +82,8 @@ let run ?protocol_version ?bindings ~clock ~transport base =
    | Error e -> check "input-required state" false (Error.to_string e));
 
   (match send_message client (msg "tck-reject-task" "x") with
-   | Error (Error.Rpc_error e) -> check "agent error -> Rpc_error" true (Error.Code.to_string e.code)
+   | Error e when (match Error.cause e with Rpc_error _ -> true | _ -> false) ->
+       check "agent error -> Rpc_error" true (Error.to_string e)
    | Ok (Send_message_response.Task t) ->
        check "agent error -> failed/rejected task" (Task.is_terminal t) (Task_state.to_string t.status.state)
    | r ->

@@ -10,6 +10,8 @@ module Outcome = struct
     | Input_required of Task.t
     | Auth_required of Task.t
 
+  let of_message m = Message m
+
   let of_task (t : Task.t) =
     match t.status.state with
     | Completed -> Some (Completed t)

@@ -3,8 +3,10 @@
     an ordinary {!Client.t}. *)
 
 val with_client :
+  ?config:Client.Config.t ->
   ?auth:Client.Auth.t ->
   ?card_auth:Client.Auth.t ->
+  ?card_headers:(string * string) list ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
   ?timeout:float ->
@@ -21,7 +23,7 @@ val with_client :
 (** [with_client url f] connects to the agent at [url] (see
     {!Client.connect}) and calls [f] with the client. No knowledge of Eio
     is needed: this runs an event loop until [f] returns, then closes every
-    connection. The client must not be used after that.
+    connection. Later operations on an escaped client return [Client_closed].
 
     Use {!Runtime} for several agents, and {!connect_env} in a program that
     already runs Eio: event loops do not nest. *)
@@ -33,12 +35,14 @@ module Runtime : sig
 
   val run : (t -> 'a) -> 'a
   (** Run a function in a new event loop, then close every connection.
-      Neither the runtime nor its clients can be used after that. As
+      Later connections and client operations return [Client_closed]. As
       {!with_client}, not for programs that already run Eio. *)
 
   val connect :
+    ?config:Client.Config.t ->
     ?auth:Client.Auth.t ->
     ?card_auth:Client.Auth.t ->
+    ?card_headers:(string * string) list ->
     ?headers:(string * string) list ->
     ?extensions:string list ->
     ?timeout:float ->
@@ -56,13 +60,16 @@ module Runtime : sig
   val all : t -> (unit -> 'a) list -> 'a list
   (** Run the functions concurrently, e.g. to ask several agents at once,
       and return their results in order. If one raises, the others are
-      cancelled and the exception is raised. *)
+      cancelled and the exception is raised. Raises [Invalid_argument] after
+      the runtime scope has ended. *)
 end
 
 val connect_env :
   ?sw:Eio.Switch.t ->
+  ?config:Client.Config.t ->
   ?auth:Client.Auth.t ->
   ?card_auth:Client.Auth.t ->
+  ?card_headers:(string * string) list ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
   ?timeout:float ->

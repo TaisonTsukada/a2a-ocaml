@@ -11,10 +11,14 @@
 - `Conversation` carries the context id, and the id of a task waiting for
   input, from one turn to the next.
 - `Reconnect.make ?max_total_attempts ?max_elapsed` bound the
-  reconnections of a whole call. Without them an agent that sends an
-  event and hangs up every time is retried forever, as before.
+  reconnections of a whole call (defaults: 50 total attempts and 3600 seconds).
 - `Error.pp_safe` prints an error without the texts that came from the
-  agent or the transport.
+  agent or the transport. Logs contain origins rather than full URLs and omit agent-provided ids.
+- `Config.make` groups client settings, including a whole-stream byte budget.
+- `Error.delivery_state`, `Error.message_id`, `Error.cause` and
+  `Conversation.resume` preserve and recover accepted interactions.
+- Connection pools bound active requests and total idle connections.
+- Scoped clients report `Client_closed` after their owning switch ends.
 - `Push_notification.create`, `get`, `list` and `delete`. The
   `*_task_push_notification_config(s)` functions are deprecated.
 - Guides in `docs/`, and a sample agent, `examples/echo_agent.ml`.
@@ -27,19 +31,26 @@ Security:
 - `connect` sent credentials to whatever endpoint the Agent Card named.
   On another origin than the URL connected to, it now fails with
   `Error.Untrusted_endpoint` unless `?trust_endpoint` accepts it.
-  `?card_auth` sets separate credentials for fetching the card.
+  `?card_auth` and `?card_headers` set separate discovery credentials and headers.
+- Pooled transports retry only read-only A2A operations after ambiguous
+  failures. Mutation requests are not repeated automatically.
 
 Breaking changes:
 
-- `connect` with credentials to an agent whose card names another origin
+- `connect` to an agent whose card names another origin
   needs `~trust_endpoint` (see above).
 - Task, context and message ids are `Task_id.t`, `Context_id.t` and
   `Message_id.t` instead of `string`. Convert with `of_string` and
-  `to_string`.
+  `to_string`. Empty ids are rejected; `of_string_opt` validates without raising.
 - `Outcome.In_progress` is gone: an outcome is always settled.
   `Outcome.of_task` and `of_send_message_response` return `None` for a
-  task in progress, and `is_settled` is removed.
-- `Error.t` has the new cases `Invalid_url` and `Untrusted_endpoint`.
+  task in progress, and `is_settled` is removed. Outcome constructors are private;
+  create one through `Outcome.of_message` or `Outcome.of_task`.
+- `Error.t` adds `Invalid_url`, `Untrusted_endpoint`, `Client_closed`,
+  `Authentication_failed` and `Interaction_failed`. Match the underlying
+  error with `Error.cause`; inspect recovery information with `Error.delivery_state`.
+- Custom `Transport.request` values must include the `retry` policy.
+- OCaml >= 5.2 and Dune >= 3.9 match the Eio 1.6 dependency requirements.
 - New dependencies: `eio_main`, `tls-eio`, `ca-certs` and what they need.
 - Require `eio >= 1.6`. The test suite's in-memory network implements
   the `Eio.Net` interface of 1.5 (`connect ~bind_to ~options`), and

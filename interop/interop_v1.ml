@@ -162,4 +162,5 @@ let () =
       List.iter
         (run ~clock ~transport ~hook ~hook_url (Uri.of_string base))
         Protocol_binding.[ Jsonrpc; Http_json ]);
+  List.iter (fun b -> check_conversation ~bindings:[ b ] base) Protocol_binding.[ Jsonrpc; Http_json ];
   finish ()

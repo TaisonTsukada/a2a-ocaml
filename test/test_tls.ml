@@ -58,9 +58,12 @@ let with_client ?(authenticator = trusting) ?(pooled = false) ~names ?(ips = [])
             incr accepted;
             try
               let flow = Tls_eio.server_of_flow server flow in
-              let id = Yojson.Safe.Util.(to_string (member "id" (Test_pool.read_request flow))) in
-              let body =
-                Mock.result_envelope ~id (`Assoc [ ("task", Test_http.task_json "t-1" "COMPLETED") ])
+              let request = Test_pool.read_request flow in
+              let id = Yojson.Safe.Util.(to_string (member "id" request)) in
+              let task = Test_http.task_json "t-1" "COMPLETED" in
+              let result = if Yojson.Safe.Util.(to_string (member "method" request)) = "GetTask"
+                then task else `Assoc [ ("task", task) ] in
+              let body = Mock.result_envelope ~id result
               in
               Eio.Flow.copy_string
                 (Printf.sprintf
@@ -100,12 +103,12 @@ let test_verification () =
 let test_pooled () =
   with_client ~pooled:true ~names:[ "agent.test" ] "agent.test" @@ fun ~accepted:connections client ->
   accepted "first" (send_text client "one");
-  accepted "second, after the server closed the connection" (send_text client "two");
+  accepted "second, after the server closed the connection" (get_task client (Task_id.of_string "t-1"));
   Alcotest.(check int) "retried on a new connection" 2 !connections
 
 let test_setup_failure () =
   match
-    request ~names:[ "agent.test" ] "agent.test" ~authenticator:(fun _ () -> failwith "TLS: no certificates")
+    request ~names:[ "agent.test" ] "agent.test" ~authenticator:(fun _ () -> failwith "TLS: no certificates") |> Result.map_error Error.cause
   with
   | Error (Error.Transport_error { message; _ }) ->
       Alcotest.(check bool) "explained" true (Test_codec.contains ~sub:"no certificates" message)

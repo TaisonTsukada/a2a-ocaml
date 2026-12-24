@@ -8,17 +8,17 @@ let parse_url s =
       (* Not repeated in the message: it may contain credentials. *)
       Error (Error.Invalid_url "it must start with http:// or https://, e.g. http://localhost:9999")
 
-let connect_url ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+let connect_url ?scope ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint
     ~clock ~transport url =
   Result.bind (parse_url url) @@ fun uri ->
-  Client.connect ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+  Client.connect ?scope ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint
     ~clock ~transport uri
 
 let https = Transport.system_tls
 
-let connect_env ?sw ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+let connect_env ?sw ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint env
     url =
   let clock = Eio.Stdenv.mono_clock env and net = Eio.Stdenv.net env in
@@ -27,36 +27,38 @@ let connect_env ?sw ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_
     | None -> Transport.cohttp ~https net
     | Some sw -> Transport.pooled ~https ~sw ~clock net
   in
-  connect_url ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+  connect_url ?scope:sw ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint
     ~clock ~transport url
 
 module Runtime = struct
-  type t = { clock : Eio.Time.Mono.ty Eio.Resource.t; transport : Transport.t }
+  type t = { scope : Eio.Switch.t; clock : Eio.Time.Mono.ty Eio.Resource.t; transport : Transport.t }
 
   let run f =
     Eio_main.run @@ fun env ->
     Eio.Switch.run @@ fun sw ->
     let clock = Eio.Stdenv.mono_clock env in
     let transport = Transport.pooled ~https ~sw ~clock (Eio.Stdenv.net env) in
-    f { clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t); transport }
+    f { scope = sw; clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t); transport }
 
-  let connect ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+  let connect ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
       ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint t
       url =
-    connect_url ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+    connect_url ~scope:t.scope ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
       ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint
       ~clock:t.clock ~transport:t.transport url
 
-  let all _ fs = Eio.Fiber.List.map (fun f -> f ()) fs
+  let all t fs =
+    Eio.Switch.check t.scope;
+    Eio.Fiber.List.map (fun f -> f ()) fs
 end
 
-let with_client ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+let with_client ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
     ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint url
     f =
   Runtime.run @@ fun runtime ->
   Result.bind
-    (Runtime.connect ?auth ?card_auth ?headers ?extensions ?timeout ?stream_idle_timeout
+    (Runtime.connect ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout
        ?max_response_size ?reconnect ?protocol_version ?bindings ?rewrite_endpoint ?trust_endpoint
        runtime url)
     f

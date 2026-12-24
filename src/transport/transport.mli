@@ -3,8 +3,13 @@
 
 type meth = [ `GET | `POST | `DELETE ]
 
+type retry = Never | Read_only
+(** Whether an exchange can be repeated after an ambiguous failure. The
+    operation, rather than the HTTP method, determines this policy. *)
+
 type request = {
   meth : meth;
+  retry : retry;
   uri : Uri.t;
   headers : (string * string) list;
   body : string option;
@@ -46,6 +51,8 @@ val pooled :
   ?https:https ->
   ?max_idle_per_host:int ->
   ?idle_timeout:float ->
+  ?max_idle_connections:int ->
+  ?max_in_flight:int ->
   sw:Eio.Switch.t ->
   clock:_ Eio.Time.Mono.t ->
   _ Eio.Net.t ->
@@ -66,7 +73,12 @@ val pooled :
     @param max_idle_per_host idle connections kept per host. Default 8.
     @param idle_timeout seconds an idle connection is kept. Default 30.
       Expired connections are closed at the next request.
+    @param max_idle_connections total idle connections across origins. Default 64.
+    @param max_in_flight concurrent requests. Default 64. Additional
+      requests wait for a slot within their existing timeout. At most
+      this many abandoned bodies may be draining in the background.
 
-    A request that fails on a reused connection (the server may have
-    closed it meanwhile) is retried once on a new connection. Proxies are
+    A [Read_only] request that fails on a reused connection is retried once
+    on a new connection. [Never] requests are never repeated after an
+    ambiguous failure. Proxies are
     not supported. *)

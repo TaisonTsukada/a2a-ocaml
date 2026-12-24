@@ -9,8 +9,7 @@ type t
 
 val empty : accumulate:bool -> t
 (** No task yet. With [~accumulate:false] only the task's id, context,
-    status and metadata are tracked: history and artifacts stay empty, so
-    memory does not grow with the stream. *)
+    status and metadata are tracked: history and artifacts stay empty. *)
 
 val of_task_opt : Task.t option -> t
 (** Accumulating, starting from a snapshot. *)

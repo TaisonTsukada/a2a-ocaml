@@ -45,16 +45,16 @@ let test_relay_cases () =
    | `Bad_gateway (Error.Transport_error _) -> ()
    | _ -> Alcotest.fail "refused: expected Transport_error");
   (match relay clock (Reply.http ~status:500 "boom") with
-   | `Bad_gateway (Error.Http_error { status = 500; body = "boom" }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Http_error { status = 500; body = "boom" }; _ }) -> ()
    | _ -> Alcotest.fail "HTTP 500: expected Http_error");
   (match relay clock (Reply.error Invalid_params "bad") with
-   | `Bad_gateway (Error.Rpc_error { code = Invalid_params; _ }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Invalid_params; _ }; _ }) -> ()
    | _ -> Alcotest.fail "error response: expected Invalid_params");
   (match relay clock (Reply.stream [ Step.error Invalid_params "bad" ]) with
-   | `Bad_gateway (Error.Rpc_error { code = Invalid_params; _ }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Invalid_params; _ }; _ }) -> ()
    | _ -> Alcotest.fail "error event: expected Invalid_params at open");
   match relay clock (Reply.stream [ Step.event (Task (task Working)); Step.event (ui 1); Step.drop ]) with
-  | `Relayed ([ _; _ ], Some (Error.Transport_error _)) -> ()
+  | `Relayed ([ _; _ ], Some (Error.Interaction_failed { delivery = Accepted _; cause = Transport_error _; _ })) -> ()
   | `Relayed (evs, e) ->
       Alcotest.failf "dropped: %d events, %s" (List.length evs)
         (Option.fold ~none:"no error" ~some:Error.to_string e)
@@ -69,7 +69,7 @@ let test_wire_formats () =
        | `Relayed ([ Task _; Status_update _; Status_update { status = { state = Completed; _ }; _ } ], None) -> ()
        | _ -> Alcotest.failf "%s: events not relayed" name);
       match relay ~protocol clock (Reply.error ~status:404 Task_not_found "gone") with
-      | `Bad_gateway (Error.Rpc_error { code = Task_not_found; message = "gone"; _ }) -> ()
+      | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Task_not_found; message = "gone"; _ }; _ }) -> ()
       | `Bad_gateway e -> Alcotest.failf "%s: %s" name (Error.to_string e)
       | `Relayed _ -> Alcotest.failf "%s: expected an error" name)
     [ ("1.0 JSON-RPC", Protocol.V1_0 Jsonrpc); ("1.0 REST", V1_0 Http_json); ("0.3 JSON-RPC", V0_3) ]
@@ -212,7 +212,8 @@ let test_rewrite_endpoint () =
     (Uri.to_string last.uri);
   Alcotest.(check (option string)) "testing: rpc_method" (Some "SendMessage") (T.rpc_method last);
   let unchanged =
-    ok "connect" (connect ~clock ~transport:(T.transport agent) base)
+    ok "connect" (connect ~clock ~transport:(T.transport agent)
+      ~trust_endpoint:(fun uri -> Uri.host uri = Some "127.0.0.1" && Uri.port uri = Some 8080) base)
   in
   Alcotest.(check string) "default: the card's URL" "http://127.0.0.1:8080/a2a?x=1"
     (Uri.to_string (A2a_client.endpoint unchanged))
