@@ -7,4 +7,5 @@
 (library
  (name a2a_client)
  (public_name a2a-client)
- (libraries eio cstruct cohttp-eio cohttp http uri yojson base64 ptime uuidm logs mtime))
+ (libraries eio cstruct cohttp-eio cohttp http uri yojson base64 ptime uuidm logs mtime eio_main
+  tls tls-eio ca-certs mirage-crypto-rng mirage-crypto-rng.unix domain-name ipaddr x509))

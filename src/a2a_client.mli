@@ -5,16 +5,18 @@
     version and binding are negotiated from the Agent Card by {!connect}.
 
     {[
-      Eio_main.run @@ fun env ->
-      let transport = A2a_client.Transport.cohttp (Eio.Stdenv.net env) in
-      let clock = Eio.Stdenv.mono_clock env in
-      match A2a_client.connect ~clock ~transport (Uri.of_string "http://localhost:9999") with
-      | Error e -> prerr_endline (A2a_client.Error.to_string e)
-      | Ok client -> (
-          match A2a_client.send_text client "Hello" with
-          | Ok (Message m) -> print_endline (A2a_client.Message.text m)
-          | Ok (Task t) -> Printf.printf "task %s\n" t.id
-          | Error e -> prerr_endline (A2a_client.Error.to_string e))
+      open A2a_client
+
+      let () =
+        match
+          with_client "http://localhost:9999" @@ fun client ->
+          send_text_and_wait client ~timeout:60. "Hello"
+        with
+        | Ok (Outcome.Message m) -> print_endline (Message.text m)
+        | Ok (Outcome.Completed task) ->
+            List.iter (fun a -> print_endline (Artifact.text a)) task.artifacts
+        | Ok _ -> prerr_endline "the task did not complete"
+        | Error e -> prerr_endline (Error.to_string e)
     ]} *)
 
 (** {1 Data model} *)
@@ -37,8 +39,26 @@ module Outcome = Lifecycle.Outcome
 module Codec = Codec
 module Codec_v0_3 = Codec_v0_3
 
+(** {1 Connecting}
+
+    From the simplest to the most configurable; every way gives the same
+    {!t}:
+    - {!with_client}: one agent, no Eio in your code;
+    - {!Runtime}: several agents, no Eio in your code;
+    - {!connect_env}: in a program that runs Eio;
+    - {!connect}: with your own clock and {!Transport.t};
+    - {!create}: without an Agent Card. *)
+
+include module type of struct
+  include Entry
+end
+
 (** {1 Client} *)
 
 include module type of struct
   include Client
 end
+
+(** {1 Several turns} *)
+
+module Conversation = Conversation

@@ -1,7 +1,10 @@
 type meth = [ `GET | `POST | `DELETE ]
 
+type retry = Never | Read_only
+
 type request = {
   meth : meth;
+  retry : retry;
   uri : Uri.t;
   headers : (string * string) list;
   body : string option;
@@ -31,8 +34,10 @@ let media_type headers =
 type connection = [ Eio.Flow.two_way_ty | Eio.Resource.close_ty ] Eio.Resource.t
 type https = Uri.t -> connection -> connection
 
+let system_tls = System_tls.system
+
 let no_tls name =
-  failwith ("https:// URL but no TLS wrapper configured (pass ~https to Transport." ^ name ^ ")")
+  failwith ("https:// URL but no TLS wrapper configured (pass ~https, e.g. Transport.system_tls, to Transport." ^ name ^ ")")
 
 let call client ~sw (req : request) =
   let headers = Cohttp.Header.of_list req.headers in
@@ -44,10 +49,43 @@ let response resp body =
     headers = Cohttp.Header.to_list (Cohttp.Response.headers resp);
     body }
 
+let require_http_url uri =
+  match Uri.scheme uri, Uri.host uri with
+  | Some ("http" | "https"), Some host when host <> "" -> ()
+  | _ -> invalid_arg "Transport: expected an HTTP(S) URL with a host"
+
 let cohttp ?(https : https option) net : t =
   let client = Cohttp_eio.Client.make ~https:(Option.map (fun f uri flow -> (f uri flow :> connection)) https) net in
   fun ~sw req ->
+    require_http_url req.uri;
     if Uri.scheme req.uri = Some "https" && Option.is_none https then no_tls "cohttp";
+    let resp, body = call client ~sw req in
+    response resp (body :> Eio.Flow.source_ty Eio.Resource.t)
+
+let tcp_connection ~name ~sw ~https net uri =
+  require_http_url uri;
+  let scheme = Option.get (Uri.scheme uri) in
+  let host = Option.get (Uri.host uri) in
+  let port = Option.value (Uri.port uri) ~default:(if scheme = "https" then 443 else 80) in
+  if scheme = "https" && Option.is_none https then no_tls name;
+  let rec connect = function
+    | [] -> failwith "failed to resolve hostname"
+    | addr :: rest -> (
+        match Eio.Net.connect ~sw net addr with
+        | socket -> (socket :> connection)
+        | exception Eio.Io _ when rest <> [] -> connect rest)
+  in
+  let socket = connect (Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host) in
+  match scheme, https with
+  | "https", Some wrap -> (
+      match wrap uri socket with
+      | conn -> conn
+      | exception e -> (try Eio.Resource.close socket with _ -> ()); raise e)
+  | _ -> socket
+
+let direct ?https net : t =
+  let client = Cohttp_eio.Client.make_generic (fun ~sw uri -> tcp_connection ~name:"direct" ~sw ~https net uri) in
+  fun ~sw req ->
     let resp, body = call client ~sw req in
     response resp (body :> Eio.Flow.source_ty Eio.Resource.t)
 
@@ -93,15 +131,21 @@ let drain clock body =
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception _ -> false
 
-let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.0) ~sw:pool_sw
-    ~clock net : t =
+let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.0)
+    ?(max_idle_connections = 64) ?(max_in_flight = 64) ~sw:pool_sw ~clock net : t =
+  if max_idle_per_host < 0 || max_idle_connections < 0 || max_in_flight <= 0
+     || not (Float.is_finite idle_timeout) || idle_timeout < 0. then
+    invalid_arg "Transport.pooled: invalid limits";
+  let slots = Eio.Semaphore.make max_in_flight in
+  let draining = ref 0 in
   let clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t) in
   let idle : (string * string * int, idle list) Hashtbl.t = Hashtbl.create 8 in
   let lock = Mutex.create () in
+  Eio.Switch.on_release pool_sw (fun () -> Mutex.protect lock (fun () -> Hashtbl.clear idle));
   let key uri =
-    let scheme = Option.value (Uri.scheme uri) ~default:"http" in
+    let scheme = Option.get (Uri.scheme uri) in
     let port = match Uri.port uri with Some p -> p | None -> if scheme = "https" then 443 else 80 in
-    (scheme, Uri.host_with_default ~default:"localhost" uri, port)
+    (scheme, Option.get (Uri.host uri), port)
   in
   let close conn = try Eio.Resource.close conn with _ -> () in
   let fresh now { since; _ } =
@@ -134,33 +178,39 @@ let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.
     let kept =
       Mutex.protect lock @@ fun () ->
       let l = Option.value (Hashtbl.find_opt idle k) ~default:[] in
-      List.length l < max_idle_per_host
+      let total = Hashtbl.fold (fun _ conns n -> n + List.length conns) idle 0 in
+      List.length l < max_idle_per_host && total < max_idle_connections
       && (Hashtbl.replace idle k ({ conn; since = Eio.Time.Mono.now clock } :: l);
           true)
     in
     if not kept then close conn
   in
   let release k conn ~body ~read_to_end =
-    if read_to_end then checkin k conn
+    if Eio.Switch.get_error pool_sw <> None then close conn
+    else if read_to_end then checkin k conn
     else
-      Eio.Fiber.fork ~sw:pool_sw (fun () -> if drain clock body then checkin k conn else close conn)
+      let allowed = Mutex.protect lock (fun () ->
+          if !draining >= max_in_flight then false
+          else (incr draining; true)) in
+      if not allowed then close conn
+      else
+        let finish () = Mutex.protect lock (fun () -> decr draining) in
+        match Eio.Fiber.fork ~sw:pool_sw (fun () ->
+            Fun.protect ~finally:finish (fun () ->
+                match drain clock body with
+                | true -> checkin k conn
+                | false -> close conn
+                | exception e -> close conn; raise e)) with
+        | () -> ()
+        | exception _ -> finish (); close conn
   in
-  let connect uri =
-    let scheme, host, port = key uri in
-    let addr =
-      match Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host with
-      | a :: _ -> a
-      | [] -> failwith "failed to resolve hostname"  (* as cohttp-eio's client *)
-    in
-    let socket = (Eio.Net.connect ~sw:pool_sw net addr :> connection) in
-    match (scheme, https) with
-    | "https", Some wrap -> wrap uri socket
-    | "https", None ->
-        close socket;
-        no_tls "pooled"
-    | _ -> socket
-  in
+  let connect uri = tcp_connection ~name:"pooled" ~sw:pool_sw ~https net uri in
   fun ~sw req ->
+    require_http_url req.uri;
+    Eio.Switch.check pool_sw;
+    Eio.Semaphore.acquire slots;
+    Eio.Switch.on_release sw (fun () -> Eio.Semaphore.release slots);
+    Eio.Switch.check pool_sw;
     let k = key req.uri in
     let attempt conn =
       let state = ref `Busy in
@@ -183,4 +233,8 @@ let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.
         match attempt conn with
         | r -> r
         | exception (Eio.Cancel.Cancelled _ as e) -> raise e
-        | exception _ -> attempt (connect req.uri))
+        | exception e ->
+            close conn;
+            match req.retry with
+            | Never -> raise e
+            | Read_only -> attempt (connect req.uri))

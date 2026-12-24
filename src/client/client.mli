@@ -6,15 +6,17 @@
     wire format: requests and results use the same types either way.
 
     All operations return [result]s; network failures, timeouts and
-    malformed responses never raise. Eio cancellation propagates as usual
+    malformed responses never raise. User callbacks and invalid configuration
+    can raise. Eio cancellation propagates as usual
     and closes the underlying connection. *)
 
 open Types
 
 val src : Logs.src
 (** Log source ["a2a-client"]. Logs contain method names, request ids,
-    redacted URLs (no userinfo/query) and errors — never headers,
-    credentials or message bodies. *)
+    origins (scheme, host and port) and the kind of errors
+    ({!Error.pp_safe}): never headers, credentials, message bodies or
+    texts the agent sent. *)
 
 val protocol_version : string
 (** ["1.0"], the newest protocol version supported. Each request carries
@@ -48,12 +50,27 @@ module Reconnect : sig
       default. *)
 
   val make :
-    ?max_attempts:int -> ?delay:float -> ?max_delay:float -> ?backoff:float -> unit -> t
+    ?max_attempts:int ->
+    ?max_total_attempts:int ->
+    ?max_elapsed:float ->
+    ?delay:float ->
+    ?max_delay:float ->
+    ?backoff:float ->
+    unit ->
+    t
   (** Re-attach with [SubscribeToTask] up to [max_attempts] times in a row
       (default 5), waiting [delay] seconds (default 1) multiplied by
       [backoff] (default 2) after each failed attempt, up to [max_delay]
       (default 30), and at least the server's SSE [retry] hint. An attempt
       that receives events resets the count.
+
+      An agent that sends a snapshot and hangs up every time is therefore
+      retried until a whole-call limit is reached (defaults: 50 attempts and 3600 seconds).
+      [max_total_attempts] bounds the attempts of one streaming call,
+      whether or not they received events. [max_elapsed] is in seconds
+      since the call's stream was first interrupted: no attempt starts
+      later than that. It never cuts a stream that is delivering events.
+      When a limit is reached, the last error is returned.
 
       The stream must have named a task; a stream closed before that is not
       resumed. Resuming relies on the task snapshot that [SubscribeToTask]
@@ -67,8 +84,8 @@ module Reconnect : sig
       Triggers: the stream closing early, a transport error, and
       [stream_idle_timeout]. Agent errors, HTTP errors and malformed
       events are returned as they are.
-      Raises [Invalid_argument] if [max_attempts < 0], [delay < 0] or
-      [backoff < 1]. *)
+      Raises [Invalid_argument] if [backoff < 1] or another argument is
+      negative. *)
 end
 
 (** How {!wait_for_task} and {!send_message_and_wait} poll. *)
@@ -81,12 +98,29 @@ module Poll : sig
   val make : ?interval:float -> ?max_interval:float -> ?backoff:float -> unit -> t
   (** Sleep [interval] seconds (default 1) between polls, multiplied by
       [backoff] (default 1.5) each time, up to [max_interval] (default 10).
-      Raises [Invalid_argument] if [interval <= 0] or [backoff < 1]. *)
+      Raises [Invalid_argument] for non-finite values, non-positive intervals
+      or [backoff < 1]. *)
+end
+
+(** Shared operational settings. Per-call connection options override these defaults. *)
+module Config : sig
+  type t
+
+  val make :
+    ?timeout:float -> ?stream_idle_timeout:float -> ?max_response_size:int ->
+    ?max_stream_bytes:int -> ?reconnect:Reconnect.t -> unit -> t
+  (** Positive timeouts and size limits. [max_stream_bytes] bounds the total
+      bytes read from a streaming interaction, including reconnections
+      (default 64 MiB). [Float.infinity] disables a timeout. *)
+
+  val default : t
 end
 
 type t
 
 val create :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
   ?headers:(string * string) list ->
   ?tenant:string ->
@@ -109,6 +143,8 @@ val create :
       [V1_0 Http_json], operation paths such as [/message:send] are
       appended to [endpoint].
 
+    @param scope when present, operations return [Client_closed] after
+      that switch is released.
     @param headers extra HTTP headers on every request.
     @param tenant sent as [tenant] in every request (spec §8.3.2). Not
       part of protocol 0.3, where it is not sent.
@@ -126,7 +162,11 @@ val create :
       refused locally with [Unsupported_capability]. *)
 
 val connect :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
+  ?card_auth:Auth.t ->
+  ?card_headers:(string * string) list ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
   ?timeout:float ->
@@ -136,11 +176,23 @@ val connect :
   ?protocol_version:Protocol_version.t ->
   ?bindings:Protocol_binding.t list ->
   ?rewrite_endpoint:(Uri.t -> Uri.t) ->
+  ?trust_endpoint:(Uri.t -> bool) ->
   clock:_ Eio.Time.Mono.t ->
   transport:Transport.t ->
   Uri.t ->
   (t, Error.t) result
-(** [connect base_url] = {!fetch_agent_card} then {!of_agent_card}. *)
+(** [connect base_url] is {!fetch_agent_card} then {!of_agent_card}, and
+    only permits the origin (scheme, host and port) of [base_url] by default.
+    If the Agent Card names another origin, returns [Untrusted_endpoint]
+    unless [trust_endpoint] accepts it, even without credentials.
+
+    @param card_auth credentials for fetching the Agent Card. Default:
+      [auth].
+    @param card_headers headers for discovery only. Defaults to [headers].
+    @param trust_endpoint whether requests may be sent to this endpoint
+      on another origin, e.g.
+      [fun u -> Uri.host u = Some "api.example.com"]. It is given the
+      endpoint after [rewrite_endpoint]. Default: never. *)
 
 val endpoint : t -> Uri.t
 val agent_card : t -> Agent_card.t option
@@ -154,7 +206,10 @@ val with_headers : t -> (string * string) list -> t
     its own, e.g. a user id or a [traceparent] for one incoming request:
     [send_message (with_headers client [ ("traceparent", tp) ]) msg]. The
     client is a plain value: this allocates no connection, and [client]
-    itself is unchanged. *)
+    itself is unchanged.
+
+    The endpoint is fixed at construction, including the trust check of
+    {!connect}. *)
 
 val protocol : t -> Protocol.t
 (** The protocol version and binding this client speaks. *)
@@ -193,6 +248,8 @@ val select_interface :
     version. Other protocol versions and bindings are never used. *)
 
 val of_agent_card :
+  ?scope:Eio.Switch.t ->
+  ?config:Config.t ->
   ?auth:Auth.t ->
   ?headers:(string * string) list ->
   ?extensions:string list ->
@@ -236,12 +293,13 @@ val send_message :
   Message.t ->
   (Send_message_response.t, Error.t) result
 (** [SendMessage]. The agent answers with a [Message] or a [Task] that may
-    still be in progress. *)
+    still be in progress. Use [Error.delivery_state], [Error.message_id]
+    and [Error.cause] to inspect a failed exchange. *)
 
 val send_text :
   t ->
-  ?context_id:string ->
-  ?task_id:string ->
+  ?context_id:Context_id.t ->
+  ?task_id:Task_id.t ->
   ?configuration:Send_message_configuration.t ->
   ?metadata:metadata ->
   string ->
@@ -249,13 +307,13 @@ val send_text :
 (** [send_message] with a single text part from the user. *)
 
 val get_task :
-  t -> ?tenant:string -> ?history_length:int -> string -> (Task.t, Error.t) result
+  t -> ?tenant:string -> ?history_length:int -> Task_id.t -> (Task.t, Error.t) result
 (** [GetTask]. *)
 
 val list_tasks :
   t ->
   ?tenant:string ->
-  ?context_id:string ->
+  ?context_id:Context_id.t ->
   ?status:Task_state.t ->
   ?page_size:int ->
   ?page_token:string ->
@@ -266,11 +324,11 @@ val list_tasks :
   (List_tasks_response.t, Error.t) result
 (** [ListTasks]: tasks visible to the client, most recently updated first.
     Pass the response's [next_page_token] as [page_token] for the next
-    page; it is [""] on the last one. Not part of protocol 0.3, where it
+    page; it is [None] on the last one. Not part of protocol 0.3, where it
     fails with [Unsupported_capability]. *)
 
 val cancel_task :
-  t -> ?tenant:string -> ?metadata:metadata -> string -> (Task.t, Error.t) result
+  t -> ?tenant:string -> ?metadata:metadata -> Task_id.t -> (Task.t, Error.t) result
 (** [CancelTask]. Fails with [Rpc_error {code = Task_not_cancelable; _}]
     for tasks already in a terminal state. *)
 
@@ -281,24 +339,44 @@ val cancel_task :
     declare [capabilities.pushNotifications]. A config can also be given
     with the message, in {!Send_message_configuration.make}. *)
 
+module Push_notification : sig
+  val create :
+    t -> Task_push_notification_config.t -> (Task_push_notification_config.t, Error.t) result
+  (** [CreateTaskPushNotificationConfig] ([tasks/pushNotificationConfig/set]
+      in 0.3). The result carries the id the agent assigned. *)
+
+  val get :
+    t -> ?tenant:string -> task_id:Task_id.t -> string ->
+    (Task_push_notification_config.t, Error.t) result
+  (** [GetTaskPushNotificationConfig ~task_id id]. *)
+
+  val list :
+    t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> Task_id.t ->
+    (List_task_push_notification_configs_response.t, Error.t) result
+  (** [ListTaskPushNotificationConfigs task_id]. *)
+
+  val delete :
+    t -> ?tenant:string -> task_id:Task_id.t -> string -> (unit, Error.t) result
+  (** [DeleteTaskPushNotificationConfig ~task_id id]. *)
+end
+
 val create_task_push_notification_config :
   t -> Task_push_notification_config.t -> (Task_push_notification_config.t, Error.t) result
-(** [CreateTaskPushNotificationConfig] ([tasks/pushNotificationConfig/set]
-    in 0.3). The result carries the id the agent assigned. *)
+[@@deprecated "Use Push_notification.create."]
 
 val get_task_push_notification_config :
-  t -> ?tenant:string -> task_id:string -> string ->
+  t -> ?tenant:string -> task_id:Task_id.t -> string ->
   (Task_push_notification_config.t, Error.t) result
-(** [GetTaskPushNotificationConfig ~task_id id]. *)
+[@@deprecated "Use Push_notification.get."]
 
 val list_task_push_notification_configs :
-  t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> string ->
+  t -> ?tenant:string -> ?page_size:int -> ?page_token:string -> Task_id.t ->
   (List_task_push_notification_configs_response.t, Error.t) result
-(** [ListTaskPushNotificationConfigs task_id]. *)
+[@@deprecated "Use Push_notification.list."]
 
 val delete_task_push_notification_config :
-  t -> ?tenant:string -> task_id:string -> string -> (unit, Error.t) result
-(** [DeleteTaskPushNotificationConfig ~task_id id]. *)
+  t -> ?tenant:string -> task_id:Task_id.t -> string -> (unit, Error.t) result
+[@@deprecated "Use Push_notification.delete."]
 
 (** {1 Streaming}
 
@@ -317,7 +395,8 @@ val delete_task_push_notification_config :
     folded in ({!Lifecycle.apply}). The stream ends normally after a
     [Message], when the task reaches a terminal state, or when the server
     closes it while the task is interrupted (input/auth required). Any
-    other close is [Error (Stream_ended _)] carrying the last known task,
+    other close has [Stream_ended] as its underlying error. When a task is
+    known, [Error.delivery_state] returns [Accepted task],
     so the caller can resume with {!subscribe_to_task} or
     {!wait_for_task}, unless the client was created with a {!Reconnect}
     policy, which does that itself.
@@ -325,8 +404,9 @@ val delete_task_push_notification_config :
     [accumulate] (default [true]) folds history and artifacts into that
     task. With [false], only its id, context, status and metadata are
     tracked: the outcome's task has empty [history] and [artifacts], and
-    memory stays constant however long the stream. Use it when you
-    consume the events themselves. *)
+    history and artifacts do not accumulate. All streams have a byte
+    budget ([Config.make]). Use [accumulate:false] when you consume the
+    events themselves. *)
 
 val send_streaming_message :
   t ->
@@ -346,7 +426,7 @@ val subscribe_to_task :
   ?tenant:string ->
   ?accumulate:bool ->
   ?on_event:(Stream_response.t -> unit) ->
-  string ->
+  Task_id.t ->
   (Lifecycle.Outcome.t, Error.t) result
 (** [SubscribeToTask] ([tasks/resubscribe] in 0.3): re-attach to a
     non-terminal task's event stream. *)
@@ -363,7 +443,9 @@ module Event_stream : sig
 
   val outcome : t -> (Lifecycle.Outcome.t, Error.t) result option
   (** What {!send_streaming_message} would have returned, once {!next} has
-      returned every event; [None] before that and after {!close}. *)
+      returned every event; [None] while it is still open or if closed
+      before completion. The final result remains available after closing
+      a completed stream. *)
 
   val close : t -> unit
   (** Stop reading and release the connection. Idempotent. A {!next}
@@ -393,7 +475,7 @@ val open_task_subscription :
   sw:Eio.Switch.t ->
   ?tenant:string ->
   ?accumulate:bool ->
-  string ->
+  Task_id.t ->
   (Event_stream.t, Error.t) result
 (** [SubscribeToTask], read with {!Event_stream.next}. As
     {!open_streaming_message}. *)
@@ -406,7 +488,7 @@ val wait_for_task :
   ?history_length:int ->
   ?poll:Poll.t ->
   timeout:float ->
-  string ->
+  Task_id.t ->
   (Task.t, Error.t) result
 (** Poll [GetTask] until the task is terminal or interrupted, as [poll]
     says (default {!Poll.default}). Gives up with [Poll_timeout] after
@@ -424,4 +506,19 @@ val send_message_and_wait :
   (Lifecycle.Outcome.t, Error.t) result
 (** [send_message], then poll as {!wait_for_task} if the agent returned a
     task that is still in progress. [timeout] bounds the whole
-    interaction. The outcome is never [In_progress]. *)
+    interaction. On failure after obtaining a task, [Error.delivery_state]
+    is [Accepted] with the last known task. *)
+
+val send_text_and_wait :
+  t ->
+  ?tenant:string ->
+  ?context_id:Context_id.t ->
+  ?task_id:Task_id.t ->
+  ?configuration:Send_message_configuration.t ->
+  ?metadata:metadata ->
+  ?history_length:int ->
+  ?poll:Poll.t ->
+  timeout:float ->
+  string ->
+  (Lifecycle.Outcome.t, Error.t) result
+(** {!send_message_and_wait} with a single text part from the user. *)

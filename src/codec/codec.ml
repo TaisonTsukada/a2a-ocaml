@@ -103,14 +103,14 @@ let push_notification_config_to_json c : json = `Assoc (push_notification_config
 
 let task_push_notification_config_to_json (c : Task_push_notification_config.t) : json =
   `Assoc
-    (str "tenant" c.tenant @ [ ("taskId", `String c.task_id) ]
+    (str "tenant" c.tenant @ [ ("taskId", task_id_json c.task_id) ]
     @ push_notification_config_fields c.config)
 
 let task_push_notification_config : Task_push_notification_config.t decoder =
   D.obj @@ fun kvs ->
   let* tenant = D.string_opt_field "tenant" kvs in
   let* id = D.string_opt_field "id" kvs in
-  let* task_id = non_empty "taskId" D.string kvs in
+  let* task_id = task_id_field "taskId" kvs in
   let* url = D.uri_field "url" kvs in
   let* token = D.string_opt_field "token" kvs in
   let* authentication = D.field_opt "authentication" authentication_info kvs in
@@ -150,19 +150,19 @@ let send_message_request_to_json (r : Send_message_request.t) : json =
 
 let get_task_request_to_json (r : Get_task_request.t) : json =
   `Assoc
-    (str "tenant" r.tenant @ [ ("id", `String r.id) ]
+    (str "tenant" r.tenant @ [ ("id", task_id_json r.id) ]
     @ int "historyLength" r.history_length)
 
 let cancel_task_request_to_json (r : Cancel_task_request.t) : json =
-  `Assoc (str "tenant" r.tenant @ [ ("id", `String r.id) ] @ meta "metadata" r.metadata)
+  `Assoc (str "tenant" r.tenant @ [ ("id", task_id_json r.id) ] @ meta "metadata" r.metadata)
 
 let subscribe_to_task_request_to_json (r : Subscribe_to_task_request.t) : json =
-  `Assoc (str "tenant" r.tenant @ [ ("id", `String r.id) ])
+  `Assoc (str "tenant" r.tenant @ [ ("id", task_id_json r.id) ])
 
 
 let list_tasks_request_to_json (r : List_tasks_request.t) : json =
   `Assoc
-    (str "tenant" r.tenant @ str "contextId" r.context_id
+    (str "tenant" r.tenant @ context_id r.context_id
     @ opt "status" task_state_to_json r.status
     @ int "pageSize" r.page_size @ str "pageToken" r.page_token
     @ int "historyLength" r.history_length
@@ -171,12 +171,12 @@ let list_tasks_request_to_json (r : List_tasks_request.t) : json =
 
 let task_push_notification_config_request_to_json
     (r : Task_push_notification_config_request.t) : json =
-  `Assoc (str "tenant" r.tenant @ [ ("taskId", `String r.task_id); ("id", `String r.id) ])
+  `Assoc (str "tenant" r.tenant @ [ ("taskId", task_id_json r.task_id); ("id", `String r.id) ])
 
 let list_task_push_notification_configs_request_to_json
     (r : List_task_push_notification_configs_request.t) : json =
   `Assoc
-    (str "tenant" r.tenant @ [ ("taskId", `String r.task_id) ]
+    (str "tenant" r.tenant @ [ ("taskId", task_id_json r.task_id) ]
     @ int "pageSize" r.page_size @ str "pageToken" r.page_token)
 
 let get_extended_agent_card_request_to_json (r : Get_extended_agent_card_request.t) : json =

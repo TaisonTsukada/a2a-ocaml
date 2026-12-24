@@ -1,5 +1,6 @@
 type 'res request = {
   meth : Transport.meth;
+  retry : Transport.retry;
   path : string;
   query : (string * string) list;
   body : string option;

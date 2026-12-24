@@ -10,64 +10,123 @@ module Log = (val Logs.src_log src : Logs.LOG)
 let ( let* ) = Result.bind
 
 module Auth = struct
-  type t = unit -> (string * string) list
+  type t = Static of (string * string) list | Dynamic of (unit -> (string * string) list)
 
-  let none : t = fun () -> []
-  let bearer token : t = fun () -> [ ("Authorization", "Bearer " ^ token) ]
-  let header name value : t = fun () -> [ (name, value) ]
-  let headers hs : t = fun () -> hs
-  let dynamic (f : unit -> (string * string) list) : t = f
+  let none = Static []
+  let headers hs = Static hs
+  let header name value = Static [ (name, value) ]
+  let bearer token = header "Authorization" ("Bearer " ^ token)
+  let dynamic f = Dynamic f
+  let get = function Static hs -> hs | Dynamic f -> f ()
 end
 
 module Reconnect = struct
-  type t = { max_attempts : int; delay : float; max_delay : float; backoff : float }
+  type t = {
+    max_attempts : int;
+    max_total_attempts : int;
+    max_elapsed : float;
+    delay : float;
+    max_delay : float;
+    backoff : float;
+  }
 
-  let none = { max_attempts = 0; delay = 1.0; max_delay = 30.0; backoff = 2.0 }
+  let none =
+    { max_attempts = 0; max_total_attempts = 0; max_elapsed = 0.; delay = 1.0;
+      max_delay = 30.0; backoff = 2.0 }
 
-  let make ?(max_attempts = 5) ?(delay = 1.0) ?(max_delay = 30.0) ?(backoff = 2.0) () =
-    if max_attempts < 0 || delay < 0. || backoff < 1. then
-      invalid_arg "Reconnect.make: need max_attempts >= 0, delay >= 0 and backoff >= 1";
-    { max_attempts; delay; max_delay; backoff }
+  let make ?(max_attempts = 5) ?(max_total_attempts = 50) ?(max_elapsed = 3600.) ?(delay = 1.0)
+      ?(max_delay = 30.0) ?(backoff = 2.0) () =
+    if max_attempts < 0 || not (Float.is_finite delay) || delay < 0.
+       || not (Float.is_finite max_delay) || max_delay < 0.
+       || not (Float.is_finite backoff) || backoff < 1. then
+      invalid_arg "Reconnect.make: need max_attempts >= 0, delay >= 0, max_delay >= 0 and backoff >= 1";
+    if max_total_attempts < 0 || Float.is_nan max_elapsed || max_elapsed < 0. then
+      invalid_arg "Reconnect.make: need max_total_attempts >= 0 and max_elapsed >= 0";
+    { max_attempts; max_total_attempts; max_elapsed; delay; max_delay; backoff }
 end
 
 module Poll = struct
   type t = { interval : float; max_interval : float; backoff : float }
 
   let make ?(interval = 1.0) ?(max_interval = 10.0) ?(backoff = 1.5) () =
-    if interval <= 0. || backoff < 1. then
-      invalid_arg "Poll.make: need interval > 0 and backoff >= 1";
+    if not (Float.is_finite interval) || interval <= 0.
+       || not (Float.is_finite max_interval) || max_interval <= 0.
+       || not (Float.is_finite backoff) || backoff < 1. then
+      invalid_arg "Poll.make: need positive interval and max_interval, and backoff >= 1";
     { interval; max_interval; backoff }
 
   let default = make ()
 end
 
+module Config = struct
+  type t = {
+    timeout : float;
+    stream_idle_timeout : float option;
+    max_response_size : int;
+    max_stream_bytes : int;
+    reconnect : Reconnect.t;
+  }
+
+  let make ?(timeout = 30.) ?stream_idle_timeout ?(max_response_size = 16 * 1024 * 1024)
+      ?(max_stream_bytes = 64 * 1024 * 1024) ?(reconnect = Reconnect.none) () =
+    let valid_timeout x = not (Float.is_nan x) && x > 0. in
+    if not (valid_timeout timeout) ||
+       not (Option.fold ~none:true ~some:valid_timeout stream_idle_timeout) then
+      invalid_arg "Config.make: timeouts must be positive";
+    if max_response_size <= 0 || max_stream_bytes <= 0 then
+      invalid_arg "Config.make: size limits must be positive";
+    { timeout; stream_idle_timeout; max_response_size; max_stream_bytes; reconnect }
+
+  let default = make ()
+
+  let resolve ?(config = default) ?timeout ?stream_idle_timeout ?max_response_size ?reconnect () =
+    make ~timeout:(Option.value timeout ~default:config.timeout)
+      ?stream_idle_timeout:(match stream_idle_timeout with Some _ -> stream_idle_timeout | None -> config.stream_idle_timeout)
+      ~max_response_size:(Option.value max_response_size ~default:config.max_response_size)
+      ~max_stream_bytes:config.max_stream_bytes
+      ~reconnect:(Option.value reconnect ~default:config.reconnect) ()
+end
+
+let ensure_scope = function
+  | Some sw -> (
+      match Eio.Switch.get_error sw with
+      | None -> Ok ()
+      | Some (Eio.Cancel.Cancelled _ as e) -> raise e
+      | Some _ -> Error Error.Client_closed)
+  | None -> Ok ()
+
 type t = {
   transport : Transport.t;
+  scope : Eio.Switch.t option;
   clock : Eio.Time.Mono.ty Eio.Resource.t;
   endpoint : Uri.t;
   tenant : string option;
   auth : Auth.t;
   headers : (string * string) list;
   extensions : string list;
-  timeout : float option;
-  stream_idle_timeout : float option;
-  max_response_size : int;
-  reconnect : Reconnect.t;
+  config : Config.t;
   card : Agent_card.t option;
   wire : Wire.t;
 }
 
-let default_timeout = 30.0
-let default_max_response_size = 16 * 1024 * 1024
+let default_timeout = Config.default.timeout
+let default_max_response_size = Config.default.max_response_size
 
-let create ?(auth = Auth.none) ?(headers = []) ?tenant ?(extensions = [])
-    ?(timeout = default_timeout) ?stream_idle_timeout
-    ?(max_response_size = default_max_response_size) ?(reconnect = Reconnect.none) ?card
+let create ?scope ?config ?(auth = Auth.none) ?(headers = []) ?tenant ?(extensions = [])
+    ?timeout ?stream_idle_timeout ?max_response_size ?reconnect ?card
     ?(protocol = Protocol.default) ~clock ~transport endpoint =
-  let timeout = Some timeout in
-  { transport; clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t); endpoint;
-    tenant; auth; headers; extensions; timeout; stream_idle_timeout;
-    max_response_size; reconnect; card; wire = Wire.make protocol }
+  let config = Config.resolve ?config ?timeout ?stream_idle_timeout ?max_response_size ?reconnect () in
+  { transport; scope; clock = (clock :> Eio.Time.Mono.ty Eio.Resource.t); endpoint;
+    tenant; auth; headers; extensions; config; card; wire = Wire.make protocol }
+
+let validate_url uri =
+  match (Uri.scheme uri, Uri.host uri) with
+  | Some ("http" | "https"), Some host when host <> "" -> Ok ()
+  | _ -> Error (Error.Invalid_url "expected an HTTP(S) URL with a host")
+
+let ensure_open t =
+  let* () = ensure_scope t.scope in
+  validate_url t.endpoint
 
 let endpoint t = t.endpoint
 let agent_card t = t.card
@@ -77,7 +136,7 @@ let protocol t = t.wire.protocol
 let version t = Protocol.version (protocol t)
 let binding t = Protocol.binding (protocol t)
 
-let redact_uri u = Uri.with_query (Uri.with_userinfo u None) [] |> Uri.to_string
+let redact_uri u = Error.origin u
 
 (* cohttp-eio (6.x, Client) reports these two with [Failure] and no
    other way to tell them apart; [Transport.pooled] reuses the first.
@@ -94,14 +153,17 @@ let classify : exn -> Error.Transport_failure.t = function
   | Failure m when m = cohttp_closed -> Connection_lost
   | _ -> Other
 
-let guard what f =
+let guard ?(after_send = false) what f =
   match f () with
   | v -> Ok v
   | exception (Eio.Cancel.Cancelled _ as e) -> raise e
   | exception e ->
-      Error
-        (Error.Transport_error
-           { failure = classify e; message = what ^ ": " ^ Printexc.to_string e; exn = e })
+      let failure = match classify e with
+        | (Connect_failed | Name_resolution_failed) when after_send -> Error.Transport_failure.Other
+        | failure -> failure
+      in
+      Error (Error.Transport_error
+        { failure; message = what ^ ": " ^ Printexc.to_string e; exn = e })
 
 let with_timeout clock secs what f =
   match secs with
@@ -132,7 +194,7 @@ let read_all ~limit (body : Eio.Flow.source_ty Eio.Resource.t) =
         end
     | exception End_of_file -> Ok (Buffer.contents buf)
   in
-  Result.join (guard "reading response body" loop)
+  Result.join (guard ~after_send:true "reading response body" loop)
 
 let excerpt_limit = 1024
 let error_body_limit = 64 * 1024
@@ -168,6 +230,12 @@ let send ?error_of_body (transport : Transport.t) ~sw what req =
 let strip_trailing_slash path =
   if String.ends_with ~suffix:"/" path then String.sub path 0 (String.length path - 1) else path
 
+let auth_headers auth =
+  match Auth.get auth with
+  | headers -> Ok headers
+  | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+  | exception e -> Error (Error.Authentication_failed e)
+
 let request_headers t ~accept (r : _ Op.request) =
   let extensions =
     match t.extensions with
@@ -176,9 +244,10 @@ let request_headers t ~accept (r : _ Op.request) =
         let v = String.concat "," l in
         List.map (fun name -> (name, v)) t.wire.extension_headers
   in
-  (match r.body with Some _ -> [ ("Content-Type", r.content_type) ] | None -> [])
+  let* auth = auth_headers t.auth in
+  Ok ((match r.body with Some _ -> [ ("Content-Type", r.content_type) ] | None -> [])
   @ [ ("Accept", accept); ("A2A-Version", Protocol_version.to_string (version t)) ]
-  @ extensions @ t.headers @ t.auth ()
+  @ extensions @ t.headers @ auth)
 
 let http_request t (r : _ Op.request) ~accept ~extra_headers =
   let uri =
@@ -186,30 +255,33 @@ let http_request t (r : _ Op.request) ~accept ~extra_headers =
     else Uri.with_path t.endpoint (strip_trailing_slash (Uri.path t.endpoint) ^ r.path)
   in
   let uri = if r.query = [] then uri else Uri.add_query_params' uri r.query in
-  { Transport.meth = r.meth; uri;
-    headers = request_headers t ~accept r @ extra_headers;
-    body = r.body }
+  let* headers = request_headers t ~accept r in
+  Ok { Transport.meth = r.meth; retry = r.retry; uri;
+    headers = headers @ extra_headers; body = r.body }
 
 let request_id (r : _ Op.request) = Option.value r.id ~default:"-"
 
 let call t (op : _ Op.t) req =
+  let* () = ensure_open t in
   let r = op.prepare req in
   let id = request_id r in
   Log.debug (fun m -> m "%s -> %s (id %s)" op.name (redact_uri t.endpoint) id);
   let result =
-    with_timeout t.clock t.timeout op.name @@ fun () ->
+    with_timeout t.clock (Some t.config.timeout) op.name @@ fun () ->
     Eio.Switch.run @@ fun sw ->
-    let req = http_request t r ~accept:r.accept ~extra_headers:[] in
+    let* req = http_request t r ~accept:r.accept ~extra_headers:[] in
     let* resp = send ?error_of_body:r.error_of_body t.transport ~sw "sending request" req in
-    let* body = read_all ~limit:t.max_response_size resp.body in
+    let* body = read_all ~limit:t.config.max_response_size resp.body in
     r.decode body
   in
   (match result with
    | Ok _ -> Log.debug (fun m -> m "%s <- ok (id %s)" op.name id)
-   | Error e -> Log.info (fun m -> m "%s failed (id %s): %a" op.name id Error.pp e));
+   | Error e -> Log.info (fun m -> m "%s failed (id %s): %a" op.name id Error.pp_safe e));
   result
 
-let optional t what = function
+let optional t what op =
+  let* () = ensure_open t in
+  match op with
   | Some op -> Ok op
   | None ->
       Error
@@ -218,6 +290,7 @@ let optional t what = function
               (Protocol_version.to_string (version t))))
 
 let require_capability t what declared =
+  let* () = ensure_open t in
   match t.card with
   | Some card when not (declared card) ->
       Error (Error.Unsupported_capability (Printf.sprintf "the Agent Card does not declare %s" what))
@@ -227,4 +300,6 @@ let with_tenant t = function Some _ as x -> x | None -> t.tenant
 
 
 let get_task t ?tenant ?history_length id =
-  call t t.wire.get_task { Get_task_request.tenant = with_tenant t tenant; id; history_length }
+  let* task = call t t.wire.get_task { Get_task_request.tenant = with_tenant t tenant; id; history_length } in
+  if Task_id.equal id task.Task.id then Ok task
+  else Error (Error.Invalid_response "GetTask returned a different task id")

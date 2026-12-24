@@ -1,5 +1,61 @@
 ## Unreleased
 
+- `with_client url f` connects and calls `f` without any Eio code;
+  `Runtime` does the same for several agents, and `connect_env env url`
+  fits into an Eio program. They take the URL as a string
+  (`Error.Invalid_url`).
+- HTTPS works out of the box with these: `Transport.system_tls` checks
+  certificates against the system's trust store. `connect` with your own
+  transport is unchanged.
+- `send_text_and_wait`, the text form of `send_message_and_wait`.
+- `Conversation` carries the context id, and the id of a task waiting for
+  input, from one turn to the next.
+- `Reconnect.make ?max_total_attempts ?max_elapsed` bound the
+  reconnections of a whole call (defaults: 50 total attempts and 3600 seconds).
+- `Error.pp_safe` prints an error without the texts that came from the
+  agent or the transport. Logs contain origins rather than full URLs and omit agent-provided ids.
+- `Config.make` groups client settings, including a whole-stream byte budget.
+- `Error.delivery_state`, `Error.message_id`, `Error.cause` and
+  `Conversation.resume` preserve and recover accepted interactions.
+- Connection pools bound active requests and total idle connections.
+- `Transport.direct` and pooled transports try alternative resolved TCP
+  addresses before sending a request (e.g. IPv6 then IPv4). Use
+  `Transport.cohttp` explicitly for configured upstream proxies.
+- Scoped clients report `Client_closed` after their owning switch ends.
+  Released event streams return end-of-stream even when a reader outlives their switch.
+- `Push_notification.create`, `get`, `list` and `delete`. The
+  `*_task_push_notification_config(s)` functions are deprecated.
+- Guides in `docs/`, and a sample agent, `examples/echo_agent.ml`.
+
+Security:
+
+- Logs contained the texts of errors: an excerpt of HTTP error bodies,
+  agent error messages, and the event type of ignored SSE events. They
+  now use `Error.pp_safe`.
+- `connect` sent credentials to whatever endpoint the Agent Card named.
+  On another origin than the URL connected to, it now fails with
+  `Error.Untrusted_endpoint` unless `?trust_endpoint` accepts it.
+  `?card_auth` and `?card_headers` set separate discovery credentials and headers.
+- Pooled transports retry only read-only A2A operations after ambiguous
+  failures. Mutation requests are not repeated automatically.
+
+Breaking changes:
+
+- `connect` to an agent whose card names another origin
+  needs `~trust_endpoint` (see above).
+- Task, context and message ids are `Task_id.t`, `Context_id.t` and
+  `Message_id.t` instead of `string`. Convert with `of_string` and
+  `to_string`. Empty ids are rejected; `of_string_opt` validates without raising.
+- `Outcome.In_progress` is gone: an outcome is always settled.
+  `Outcome.of_task` and `of_send_message_response` return `None` for a
+  task in progress, and `is_settled` is removed. Outcome constructors are private;
+  create one through `Outcome.of_message` or `Outcome.of_task`.
+- `Error.t` adds `Invalid_url`, `Untrusted_endpoint`, `Client_closed`,
+  `Authentication_failed` and `Interaction_failed`. Match the underlying
+  error with `Error.cause`; inspect recovery information with `Error.delivery_state`.
+- Custom `Transport.request` values must include the `retry` policy.
+- OCaml >= 5.2 and Dune >= 3.9 match the Eio 1.6 dependency requirements.
+- New dependencies: `eio_main`, `tls-eio`, `ca-certs` and what they need.
 - Require `eio >= 1.6`. The test suite's in-memory network implements
   the `Eio.Net` interface of 1.5 (`connect ~bind_to ~options`), and
   opam-repository's CI fails below 1.6.

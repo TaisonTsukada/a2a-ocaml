@@ -7,13 +7,13 @@ let run = Test_client.run
 let endpoint = Test_client.endpoint
 let ok = Test_client.ok
 
-let agent_msg id text = Message.make ~message_id:id ~context_id:"ctx-1" ~role:Agent [ Part.text text ]
+let agent_msg id text = Message.make ~message_id:(Message_id.of_string id) ~context_id:(Context_id.of_string "ctx-1") ~role:Agent [ Part.text text ]
 
-let task state = Task.make ~context_id:"ctx-1" ~id:"t-1" (Task_status.make state)
+let task state = Task.make ~context_id:(Context_id.of_string "ctx-1") ~id:(Task_id.of_string "t-1") (Task_status.make state)
 
 let status ?message state =
   Stream_response.Status_update
-    { task_id = "t-1"; context_id = Some "ctx-1"; status = Task_status.make ?message state;
+    { task_id = (Task_id.of_string "t-1"); context_id = Some (Context_id.of_string "ctx-1"); status = Task_status.make ?message state;
       metadata = None }
 
 let ui n = status ~message:(agent_msg (Printf.sprintf "ui-%d" n) "{}") Working
@@ -45,16 +45,16 @@ let test_relay_cases () =
    | `Bad_gateway (Error.Transport_error _) -> ()
    | _ -> Alcotest.fail "refused: expected Transport_error");
   (match relay clock (Reply.http ~status:500 "boom") with
-   | `Bad_gateway (Error.Http_error { status = 500; body = "boom" }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Http_error { status = 500; body = "boom" }; _ }) -> ()
    | _ -> Alcotest.fail "HTTP 500: expected Http_error");
   (match relay clock (Reply.error Invalid_params "bad") with
-   | `Bad_gateway (Error.Rpc_error { code = Invalid_params; _ }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Invalid_params; _ }; _ }) -> ()
    | _ -> Alcotest.fail "error response: expected Invalid_params");
   (match relay clock (Reply.stream [ Step.error Invalid_params "bad" ]) with
-   | `Bad_gateway (Error.Rpc_error { code = Invalid_params; _ }) -> ()
+   | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Invalid_params; _ }; _ }) -> ()
    | _ -> Alcotest.fail "error event: expected Invalid_params at open");
   match relay clock (Reply.stream [ Step.event (Task (task Working)); Step.event (ui 1); Step.drop ]) with
-  | `Relayed ([ _; _ ], Some (Error.Transport_error _)) -> ()
+  | `Relayed ([ _; _ ], Some (Error.Interaction_failed { delivery = Accepted _; cause = Transport_error _; _ })) -> ()
   | `Relayed (evs, e) ->
       Alcotest.failf "dropped: %d events, %s" (List.length evs)
         (Option.fold ~none:"no error" ~some:Error.to_string e)
@@ -69,7 +69,7 @@ let test_wire_formats () =
        | `Relayed ([ Task _; Status_update _; Status_update { status = { state = Completed; _ }; _ } ], None) -> ()
        | _ -> Alcotest.failf "%s: events not relayed" name);
       match relay ~protocol clock (Reply.error ~status:404 Task_not_found "gone") with
-      | `Bad_gateway (Error.Rpc_error { code = Task_not_found; message = "gone"; _ }) -> ()
+      | `Bad_gateway (Error.Interaction_failed { cause = Rpc_error { code = Task_not_found; message = "gone"; _ }; _ }) -> ()
       | `Bad_gateway e -> Alcotest.failf "%s: %s" name (Error.to_string e)
       | `Relayed _ -> Alcotest.failf "%s: expected an error" name)
     [ ("1.0 JSON-RPC", Protocol.V1_0 Jsonrpc); ("1.0 REST", V1_0 Http_json); ("0.3 JSON-RPC", V0_3) ]
@@ -88,6 +88,7 @@ let test_outcome_and_end () =
   ignore (ok "second" (Event_stream.next s));
   Alcotest.(check bool) "end" true (ok "end" (Event_stream.next s) = None);
   Alcotest.(check bool) "end again" true (ok "end again" (Event_stream.next s) = None);
+  Event_stream.close s;
   match Event_stream.outcome s with
   | Some (Ok (Outcome.Completed t)) -> Alcotest.(check int) "history" 1 (List.length t.history)
   | _ -> Alcotest.fail "expected Completed"
@@ -119,9 +120,14 @@ let test_switch_release () =
   let agent = T.agent ~clock (fun _ -> Reply.stream [ Step.event (Task (task Working)); Step.hang ]) in
   let client = create ~clock ~transport:(T.transport agent) endpoint in
   (* Leaving the switch without closing the stream must not hang. *)
-  Eio.Switch.run (fun sw ->
+  let stream = Eio.Switch.run (fun sw ->
       let s = ok "open" (open_streaming_message client ~sw (Message.user_text "go")) in
-      ignore (ok "first" (Event_stream.next s)))
+      ignore (ok "first" (Event_stream.next s));
+      s) in
+  Alcotest.(check bool) "closed stream has no next event" true
+    (ok "next after release" (Event_stream.next stream) = None);
+  Alcotest.(check bool) "no outcome after release" true (Event_stream.outcome stream = None);
+  Event_stream.close stream
 
 let test_no_read_ahead () =
   run @@ fun clock ->
@@ -161,7 +167,7 @@ let test_accumulate () =
            :: List.init n (fun i -> Step.event (ui i))
            @ [ Step.event
                  (Artifact_update
-                    { task_id = "t-1"; context_id = Some "ctx-1";
+                    { task_id = (Task_id.of_string "t-1"); context_id = Some (Context_id.of_string "ctx-1");
                       artifact = Artifact.make ~artifact_id:"a" [ Part.text "x" ];
                       append = false; last_chunk = true; metadata = None });
                Step.event (status Completed) ]))
@@ -176,8 +182,8 @@ let test_accumulate () =
        Alcotest.(check int) "events still delivered" (n + 3) !count;
        Alcotest.(check int) "no history kept" 0 (List.length t.history);
        Alcotest.(check int) "no artifacts kept" 0 (List.length t.artifacts);
-       Alcotest.(check string) "id" "t-1" t.id;
-       Alcotest.(check (option string)) "context" (Some "ctx-1") t.context_id
+       Alcotest.(check string) "id" "t-1" (Task_id.to_string t.id);
+       Alcotest.(check (option string)) "context" (Some "ctx-1") (Option.map Context_id.to_string t.context_id)
    | _ -> Alcotest.fail "expected Completed");
   match send_streaming_message client (Message.user_text "go") with
   | Ok (Outcome.Completed t) ->
@@ -212,7 +218,8 @@ let test_rewrite_endpoint () =
     (Uri.to_string last.uri);
   Alcotest.(check (option string)) "testing: rpc_method" (Some "SendMessage") (T.rpc_method last);
   let unchanged =
-    ok "connect" (connect ~clock ~transport:(T.transport agent) base)
+    ok "connect" (connect ~clock ~transport:(T.transport agent)
+      ~trust_endpoint:(fun uri -> Uri.host uri = Some "127.0.0.1" && Uri.port uri = Some 8080) base)
   in
   Alcotest.(check string) "default: the card's URL" "http://127.0.0.1:8080/a2a?x=1"
     (Uri.to_string (A2a_client.endpoint unchanged))

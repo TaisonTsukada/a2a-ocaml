@@ -20,72 +20,72 @@ type t = {
 }
 
 let v1_0 binding =
-  let op name (meth, path) encode decode =
+  let op retry name (meth, path) encode decode =
     match binding with
-    | Protocol_binding.Jsonrpc -> Jsonrpc.op ~meth:name encode decode
-    | Http_json -> Rest.op ~meth ~path encode decode
+    | Protocol_binding.Jsonrpc -> Jsonrpc.op ~retry ~meth:name encode decode
+    | Http_json -> Rest.op ~retry ~meth ~path encode decode
   in
   { protocol = V1_0 binding; extension_headers = [ "A2A-Extensions" ];
     send_message =
-      op "SendMessage" (`POST, "/message:send") Codec.send_message_request_to_json
+      op Never "SendMessage" (`POST, "/message:send") Codec.send_message_request_to_json
         Codec.send_message_response;
     send_streaming_message =
-      op "SendStreamingMessage" (`POST, "/message:stream") Codec.send_message_request_to_json
+      op Never "SendStreamingMessage" (`POST, "/message:stream") Codec.send_message_request_to_json
         Codec.stream_response;
-    get_task = op "GetTask" (`GET, "/tasks/{id}") Codec.get_task_request_to_json Codec.task;
+    get_task = op Read_only "GetTask" (`GET, "/tasks/{id}") Codec.get_task_request_to_json Codec.task;
     list_tasks =
-      Some (op "ListTasks" (`GET, "/tasks") Codec.list_tasks_request_to_json Codec.list_tasks_response);
+      Some (op Read_only "ListTasks" (`GET, "/tasks") Codec.list_tasks_request_to_json Codec.list_tasks_response);
     cancel_task =
-      op "CancelTask" (`POST, "/tasks/{id}:cancel") Codec.cancel_task_request_to_json Codec.task;
+      op Never "CancelTask" (`POST, "/tasks/{id}:cancel") Codec.cancel_task_request_to_json Codec.task;
     subscribe_to_task =
-      op "SubscribeToTask" (`POST, "/tasks/{id}:subscribe")
+      op Read_only "SubscribeToTask" (`POST, "/tasks/{id}:subscribe")
         Codec.subscribe_to_task_request_to_json Codec.stream_response;
     create_push_config =
-      op "CreateTaskPushNotificationConfig" (`POST, "/tasks/{taskId}/pushNotificationConfigs")
+      op Never "CreateTaskPushNotificationConfig" (`POST, "/tasks/{taskId}/pushNotificationConfigs")
         Codec.task_push_notification_config_to_json Codec.task_push_notification_config;
     get_push_config =
-      op "GetTaskPushNotificationConfig" (`GET, "/tasks/{taskId}/pushNotificationConfigs/{id}")
+      op Read_only "GetTaskPushNotificationConfig" (`GET, "/tasks/{taskId}/pushNotificationConfigs/{id}")
         Codec.task_push_notification_config_request_to_json Codec.task_push_notification_config;
     list_push_configs =
-      op "ListTaskPushNotificationConfigs" (`GET, "/tasks/{taskId}/pushNotificationConfigs")
+      op Read_only "ListTaskPushNotificationConfigs" (`GET, "/tasks/{taskId}/pushNotificationConfigs")
         Codec.list_task_push_notification_configs_request_to_json
         Codec.list_task_push_notification_configs_response;
     delete_push_config =
-      op "DeleteTaskPushNotificationConfig"
+      op Never "DeleteTaskPushNotificationConfig"
         (`DELETE, "/tasks/{taskId}/pushNotificationConfigs/{id}")
         Codec.task_push_notification_config_request_to_json Codec_base.empty;
     get_extended_agent_card =
-      op "GetExtendedAgentCard" (`GET, "/extendedAgentCard")
+      op Read_only "GetExtendedAgentCard" (`GET, "/extendedAgentCard")
         Codec.get_extended_agent_card_request_to_json Codec.agent_card }
 
 let v0_3 =
-  let op meth encode decode = Jsonrpc.op ~meth encode decode in
+  let op retry meth encode decode = Jsonrpc.op ~retry ~meth encode decode in
   { protocol = V0_3; extension_headers = [ "A2A-Extensions"; "X-A2A-Extensions" ];
     send_message =
-      op "message/send" Codec_v0_3.send_message_request_to_json Codec_v0_3.send_message_response;
+      op Never "message/send" Codec_v0_3.send_message_request_to_json Codec_v0_3.send_message_response;
     send_streaming_message =
-      op "message/stream" Codec_v0_3.send_message_request_to_json Codec_v0_3.stream_response;
-    get_task = op "tasks/get" Codec_v0_3.get_task_request_to_json Codec_v0_3.task;
+      op Never "message/stream" Codec_v0_3.send_message_request_to_json Codec_v0_3.stream_response;
+    get_task = op Read_only "tasks/get" Codec_v0_3.get_task_request_to_json Codec_v0_3.task;
     list_tasks = None;
-    cancel_task = op "tasks/cancel" Codec_v0_3.cancel_task_request_to_json Codec_v0_3.task;
+    cancel_task = op Never "tasks/cancel" Codec_v0_3.cancel_task_request_to_json Codec_v0_3.task;
     subscribe_to_task =
-      op "tasks/resubscribe" Codec_v0_3.subscribe_to_task_request_to_json Codec_v0_3.stream_response;
+      op Read_only "tasks/resubscribe" Codec_v0_3.subscribe_to_task_request_to_json Codec_v0_3.stream_response;
     create_push_config =
-      op "tasks/pushNotificationConfig/set" Codec_v0_3.task_push_notification_config_to_json
+      op Never "tasks/pushNotificationConfig/set" Codec_v0_3.task_push_notification_config_to_json
         Codec_v0_3.task_push_notification_config;
     get_push_config =
-      op "tasks/pushNotificationConfig/get"
+      op Read_only "tasks/pushNotificationConfig/get"
         Codec_v0_3.task_push_notification_config_request_to_json
         Codec_v0_3.task_push_notification_config;
     list_push_configs =
-      op "tasks/pushNotificationConfig/list"
+      op Read_only "tasks/pushNotificationConfig/list"
         Codec_v0_3.list_task_push_notification_configs_request_to_json
         Codec_v0_3.list_task_push_notification_configs_response;
     delete_push_config =
-      op "tasks/pushNotificationConfig/delete"
+      op Never "tasks/pushNotificationConfig/delete"
         Codec_v0_3.task_push_notification_config_request_to_json Codec_base.empty;
     get_extended_agent_card =
-      op "agent/getAuthenticatedExtendedCard" (fun _ -> `Null) Codec.agent_card }
+      op Read_only "agent/getAuthenticatedExtendedCard" (fun _ -> `Null) Codec.agent_card }
 
 let v1_0_jsonrpc = v1_0 Jsonrpc
 let v1_0_rest = v1_0 Http_json

@@ -17,9 +17,9 @@ let expect_error ~contains:sub = function
         Alcotest.failf "error %S does not mention %S" msg sub
 
 let sample_message =
-  Message.user ~message_id:"m-1" ~context_id:"ctx-1" ~task_id:"task-1"
+  Message.user ~message_id:(Message_id.of_string "m-1") ~context_id:(Context_id.of_string "ctx-1") ~task_id:(Task_id.of_string "task-1")
     ~metadata:[ ("k", `Int 1) ]
-    ~reference_task_ids:[ "t-0" ]
+    ~reference_task_ids:[ Task_id.of_string "t-0" ]
     [ Part.text "hello";
       Part.raw ~filename:"a.bin" ~media_type:"application/octet-stream" "\000\001\xff";
       Part.url ~media_type:"image/png" (Uri.of_string "https://example.com/a.png");
@@ -46,7 +46,7 @@ let test_message_wire_format () =
 let test_request_omits_defaults () =
   let req =
     { Send_message_request.tenant = None;
-      message = Message.user_text ~message_id:"m" "hi";
+      message = Message.user_text ~message_id:(Message_id.of_string "m") "hi";
       configuration = Some (Send_message_configuration.make ());
       metadata = None }
   in
@@ -85,8 +85,8 @@ let spec_task =
 let test_send_message_response_task () =
   match decode Codec.send_message_response spec_task with
   | Ok (Send_message_response.Task t) ->
-      Alcotest.(check string) "id" "task-uuid" t.id;
-      Alcotest.(check (option string)) "context" (Some "context-uuid") t.context_id;
+      Alcotest.(check string) "id" "task-uuid" (Task_id.to_string t.id);
+      Alcotest.(check (option string)) "context" (Some "context-uuid") (Option.map Context_id.to_string t.context_id);
       Alcotest.(check bool) "completed" true (t.status.state = Task_state.Completed);
       Alcotest.(check bool) "timestamp" true (Option.is_some t.status.timestamp);
       Alcotest.(check string) "artifact text" "Today will be sunny with a high of 75°F"
@@ -295,7 +295,7 @@ let test_protocol () =
   Alcotest.(check bool) "0.3 over REST is not a protocol" true
     (Protocol.make V0_3 Http_json = None);
   Alcotest.(check bool) "1.0 over REST" true (Protocol.make V1_0 Http_json = Some (V1_0 Http_json));
-  Alcotest.check_raises "Poll.make" (Invalid_argument "Poll.make: need interval > 0 and backoff >= 1")
+  Alcotest.check_raises "Poll.make" (Invalid_argument "Poll.make: need positive interval and max_interval, and backoff >= 1")
     (fun () -> ignore (Poll.make ~interval:0. ()))
 
 let tests =

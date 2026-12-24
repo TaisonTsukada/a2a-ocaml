@@ -53,7 +53,7 @@ let error_of_body body = Option.bind (Result.to_option (Jsonrpc.parse_json body)
 let content_type = "application/a2a+json"
 let accept = content_type ^ ", application/json"
 
-let op ~meth ~path:template encode decode : _ Op.t =
+let op ~retry ~meth ~path:template encode decode : _ Op.t =
   let with_tenant = parse_template ("/{tenant}" ^ template) and without = parse_template template in
   let used = variables with_tenant in
   let prepare req =
@@ -69,7 +69,7 @@ let op ~meth ~path:template encode decode : _ Op.t =
               fields,
             None )
     in
-    { Op.meth; path = fill parts fields; query; body; content_type;
+    { Op.meth; retry; path = fill parts fields; query; body; content_type;
       accept; id = None; decode = decode_body decode;
       error_of_body = Some error_of_body }
   in

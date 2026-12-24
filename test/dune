@@ -1,3 +1,4 @@
 (test
  (name test_a2a)
- (libraries a2a-client a2a-client.testing alcotest eio eio.mock eio_main cohttp-eio cohttp http cstruct mtime yojson uri logs))
+ (libraries a2a-client a2a-client.testing alcotest eio eio.mock eio_main cohttp-eio cohttp http cstruct mtime yojson uri logs
+  tls tls-eio x509 ipaddr ptime ptime.clock.os mirage-crypto-rng.unix qcheck-core qcheck-alcotest))

@@ -62,7 +62,7 @@ let run ~clock ~transport ~hook ~hook_url base binding =
          (String.concat "," (List.map state r.tasks))
    | Error e -> check "ListTasks status filter" false (err e));
 
-  (match get_task client "does-not-exist" with
+  (match get_task client (Task_id.of_string "does-not-exist") with
    | Error (Rpc_error { code = Task_not_found; _ }) -> check "GetTask unknown -> TaskNotFound" true ""
    | Ok _ -> check "GetTask unknown" false "found?"
    | Error e -> check "GetTask unknown" false (err e));
@@ -95,15 +95,15 @@ let run ~clock ~transport ~hook ~hook_url base binding =
          Task_push_notification_config.make ~task_id:t.id
            (Push_notification_config.make ~token (Uri.of_string hook_url))
        in
-       match create_task_push_notification_config client config with
+       match Push_notification.create client config with
        | Error e -> check "CreateTaskPushNotificationConfig" false (err e)
        | Ok created -> (
            check "CreateTaskPushNotificationConfig" (Uri.to_string created.config.url = hook_url && created.config.id <> None) "";
            let id = Option.value created.config.id ~default:"" in
-           (match get_task_push_notification_config client ~task_id:t.id id with
+           (match Push_notification.get client ~task_id:t.id id with
             | Ok c -> check "GetTaskPushNotificationConfig" (Uri.to_string c.config.url = hook_url && c.config.token = Some token) ""
             | Error e -> check "GetTaskPushNotificationConfig" false (err e));
-           (match list_task_push_notification_configs client t.id with
+           (match Push_notification.list client t.id with
             | Ok r -> check "ListTaskPushNotificationConfigs" (List.length r.configs = 1) ""
             | Error e -> check "ListTaskPushNotificationConfigs" false (err e));
            (match wait_for_task client ~poll ~timeout:20. t.id with
@@ -113,10 +113,10 @@ let run ~clock ~transport ~hook ~hook_url base binding =
            let mine = List.filter (fun (tok, _) -> tok = Some token) !hook in
            check "push notifications delivered with the token" (mine <> [])
              (Printf.sprintf "%d received" (List.length !hook));
-           (match delete_task_push_notification_config client ~task_id:t.id id with
+           (match Push_notification.delete client ~task_id:t.id id with
             | Ok () -> check "DeleteTaskPushNotificationConfig" true ""
             | Error e -> check "DeleteTaskPushNotificationConfig" false (err e));
-           match list_task_push_notification_configs client t.id with
+           match Push_notification.list client t.id with
            | Ok r -> check "deleted" (r.configs = []) (string_of_int (List.length r.configs))
            | Error e -> check "deleted" false (err e)))
    | Ok _ -> check "push setup" false "no task"
@@ -162,4 +162,5 @@ let () =
       List.iter
         (run ~clock ~transport ~hook ~hook_url (Uri.of_string base))
         Protocol_binding.[ Jsonrpc; Http_json ]);
+  List.iter (fun b -> check_conversation ~bindings:[ b ] base) Protocol_binding.[ Jsonrpc; Http_json ];
   finish ()

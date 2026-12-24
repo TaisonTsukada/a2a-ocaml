@@ -5,6 +5,10 @@ type metadata = (string * json) list
 (* A value the client recognizes, or the text it was given. *)
 type 'a known = Known of 'a | Unknown of string
 
+module Task_id = Task_id
+module Context_id = Context_id
+module Message_id = Message_id
+
 module Role = struct
   type t = Unspecified | User | Agent
 
@@ -114,20 +118,20 @@ end
 
 module Message = struct
   type t = {
-    message_id : string option;
-    context_id : string option;
-    task_id : string option;
+    message_id : Message_id.t option;
+    context_id : Context_id.t option;
+    task_id : Task_id.t option;
     role : Role.t;
     parts : Part.t list;
     metadata : metadata option;
     extensions : string list;
-    reference_task_ids : string list;
+    reference_task_ids : Task_id.t list;
   }
 
   let make ?message_id ?context_id ?task_id ?metadata ?(extensions = [])
       ?(reference_task_ids = []) ~role parts =
     let message_id =
-      Some (match message_id with Some id -> id | None -> Id.uuid_v4 ())
+      Some (match message_id with Some id -> id | None -> Message_id.generate ())
     in
     { message_id; context_id; task_id; role; parts; metadata; extensions;
       reference_task_ids }
@@ -173,8 +177,8 @@ end
 
 module Task = struct
   type t = {
-    id : string;
-    context_id : string option;
+    id : Task_id.t;
+    context_id : Context_id.t option;
     status : Task_status.t;
     artifacts : Artifact.t list;
     history : Message.t list;
@@ -198,8 +202,8 @@ end
 
 module Task_status_update_event = struct
   type t = {
-    task_id : string;
-    context_id : string option;
+    task_id : Task_id.t;
+    context_id : Context_id.t option;
     status : Task_status.t;
     metadata : metadata option;
   }
@@ -207,8 +211,8 @@ end
 
 module Task_artifact_update_event = struct
   type t = {
-    task_id : string;
-    context_id : string option;
+    task_id : Task_id.t;
+    context_id : Context_id.t option;
     artifact : Artifact.t;
     append : bool;
     last_chunk : bool;
@@ -236,7 +240,7 @@ end
 module Task_push_notification_config = struct
   type t = {
     tenant : string option;
-    task_id : string;
+    task_id : Task_id.t;
     config : Push_notification_config.t;
   }
 
@@ -279,21 +283,21 @@ module Stream_response = struct
 end
 
 module Get_task_request = struct
-  type t = { tenant : string option; id : string; history_length : int option }
+  type t = { tenant : string option; id : Task_id.t; history_length : int option }
 end
 
 module Cancel_task_request = struct
-  type t = { tenant : string option; id : string; metadata : metadata option }
+  type t = { tenant : string option; id : Task_id.t; metadata : metadata option }
 end
 
 module Subscribe_to_task_request = struct
-  type t = { tenant : string option; id : string }
+  type t = { tenant : string option; id : Task_id.t }
 end
 
 module List_tasks_request = struct
   type t = {
     tenant : string option;
-    context_id : string option;
+    context_id : Context_id.t option;
     status : Task_state.t option;
     page_size : int option;
     page_token : string option;
@@ -318,13 +322,13 @@ module List_tasks_response = struct
 end
 
 module Task_push_notification_config_request = struct
-  type t = { tenant : string option; task_id : string; id : string }
+  type t = { tenant : string option; task_id : Task_id.t; id : string }
 end
 
 module List_task_push_notification_configs_request = struct
   type t = {
     tenant : string option;
-    task_id : string;
+    task_id : Task_id.t;
     page_size : int option;
     page_token : string option;
   }

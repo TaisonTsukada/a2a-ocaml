@@ -65,21 +65,21 @@ module Reference = struct
 end
 
 let msg ?id text =
-  { (Message.make ~role:Agent [ Part.text text ]) with message_id = id }
+  { (Message.make ~role:Agent [ Part.text text ]) with message_id = Option.map Message_id.of_string id }
 
 let status ?(task = "t-1") ?(ctx = Some "ctx-1") ?message ?metadata state =
   Stream_response.Status_update
-    { task_id = task; context_id = ctx; status = Task_status.make ?message state; metadata }
+    { task_id = Task_id.of_string task; context_id = Option.map Context_id.of_string ctx; status = Task_status.make ?message state; metadata }
 
 let artifact ?(task = "t-1") ?(append = false) ?metadata ?name id text =
   Stream_response.Artifact_update
-    { task_id = task; context_id = Some "ctx-1";
+    { task_id = Task_id.of_string task; context_id = Some (Context_id.of_string "ctx-1");
       artifact = Artifact.make ?name ?metadata ~artifact_id:id [ Part.text text ];
       append; last_chunk = false; metadata = None }
 
 let events =
   let base =
-    Task.make ~context_id:"ctx-1" ~id:"t-1"
+    Task.make ~context_id:(Context_id.of_string "ctx-1") ~id:(Task_id.of_string "t-1")
       ~history:[ msg ~id:"h1" "earlier" ]
       ~artifacts:
         [ Artifact.make ~artifact_id:"d" [ Part.text "x" ];

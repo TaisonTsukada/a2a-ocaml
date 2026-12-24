@@ -117,6 +117,12 @@ type rpc_error = {
   details : Yojson.Safe.t list;
 }
 
+(** What is known about the delivery of a failed message interaction. *)
+type delivery_state =
+  | Not_sent  (** The SDK knows the message was not sent. *)
+  | Possibly_sent  (** No proof that the message was unprocessed. *)
+  | Accepted of Types.Task.t  (** The agent returned this last known task. *)
+
 type t =
   | Rpc_error of rpc_error
   | Http_error of { status : int; body : string }
@@ -129,6 +135,36 @@ type t =
   | Poll_timeout of { last_task : Types.Task.t option }
   | No_compatible_interface of string
   | Unsupported_capability of string
+  | Invalid_url of string  (** The URL given to connect to; nothing was sent. *)
+  | Client_closed
+  | Authentication_failed of exn
+  | Interaction_failed of {
+      delivery : delivery_state;
+      message_id : Types.Message_id.t option;
+      cause : t;
+    }
+  | Untrusted_endpoint of { card : Uri.t; endpoint : Uri.t }
+      (** The Agent Card fetched from [card] points to an [endpoint] on
+          another origin that has not been explicitly trusted. *)
+
+(** Inspect a failed sending or streaming interaction before retrying it. *)
+let delivery_state = function
+  | Interaction_failed { delivery; _ } -> delivery
+  | Poll_timeout { last_task = Some task } | Stream_ended { last_task = Some task } ->
+      Accepted task
+  | Transport_error { failure = Connect_failed | Name_resolution_failed; _ }
+  | Invalid_url _ | Untrusted_endpoint _ | No_compatible_interface _
+  | Unsupported_capability _ | Client_closed | Authentication_failed _ -> Not_sent
+  | _ -> Possibly_sent
+
+(** The original message id, if available on an ambiguous or accepted failure. *)
+let message_id = function Interaction_failed { message_id; _ } -> message_id | _ -> None
+
+(** The underlying error without interaction recovery metadata. *)
+let rec cause = function Interaction_failed { cause = e; _ } -> cause e | e -> e
+
+let with_delivery ?message_id delivery e =
+  Interaction_failed { delivery; message_id; cause = cause e }
 
 let error_info e =
   List.find_map
@@ -146,7 +182,18 @@ let error_info e =
       | _ -> None)
     e.details
 
-let pp ppf = function
+let origin u =
+  Printf.sprintf "%s://%s%s"
+    (Option.value (Uri.scheme u) ~default:"")
+    (Option.value (Uri.host u) ~default:"")
+    (Option.fold ~none:"" ~some:(Printf.sprintf ":%d") (Uri.port u))
+
+let task_state (t : Types.Task.t) =
+  (Types.Task_id.to_string t.id, Types.Task_state.to_string t.status.state)
+
+(** For people: includes what the agent said, e.g. the excerpt of an HTTP
+    error body. See {!pp_safe} for logs. *)
+let rec pp ppf = function
   | Rpc_error { code; message; _ } ->
       Format.fprintf ppf "%s (%d): %s" (Code.to_string code) (Code.to_int code) message
   | Http_error { status; body } ->
@@ -157,14 +204,47 @@ let pp ppf = function
   | Stream_ended { last_task } ->
       Format.fprintf ppf "stream ended before the task settled%s"
         (match last_task with
-         | Some t -> Printf.sprintf " (task %s, %s)" t.id (Types.Task_state.to_string t.status.state)
+         | Some t ->
+             let id, state = task_state t in
+             Printf.sprintf " (task %s, %s)" id state
          | None -> "")
   | Poll_timeout { last_task } ->
       Format.fprintf ppf "gave up waiting for task%s"
         (match last_task with
-         | Some t -> Printf.sprintf " %s (last state %s)" t.id (Types.Task_state.to_string t.status.state)
+         | Some t ->
+             let id, state = task_state t in
+             Printf.sprintf " %s (last state %s)" id state
          | None -> "")
   | No_compatible_interface msg -> Format.fprintf ppf "no compatible interface: %s" msg
   | Unsupported_capability msg -> Format.fprintf ppf "unsupported capability: %s" msg
+  | Invalid_url msg -> Format.fprintf ppf "invalid URL: %s" msg
+  | Client_closed -> Format.pp_print_string ppf "client scope has ended"
+  | Authentication_failed _ -> Format.pp_print_string ppf "could not obtain authentication headers"
+  | Interaction_failed { cause; _ } -> pp ppf cause
+  | Untrusted_endpoint { card; endpoint } ->
+      Format.fprintf ppf
+        "untrusted endpoint %s: the Agent Card came from %s (see ~trust_endpoint)"
+        (origin endpoint) (origin card)
+
+(** For logs: the kind of error and codes. Leaves
+    out every text that came from the agent or the transport, which may
+    repeat message contents or credentials. *)
+let rec pp_safe ppf = function
+  | Rpc_error { code; _ } ->
+      Format.fprintf ppf "%s (%d)" (Code.to_string code) (Code.to_int code)
+  | Http_error { status; _ } -> Format.fprintf ppf "HTTP %d" status
+  | Transport_error { failure; _ } ->
+      Format.fprintf ppf "transport error: %s" (Transport_failure.to_string failure)
+  | Invalid_response _ -> Format.fprintf ppf "invalid response"
+  | No_compatible_interface _ -> Format.fprintf ppf "no compatible interface"
+  | Timeout _ -> Format.pp_print_string ppf "timeout"
+  | Stream_ended _ -> Format.pp_print_string ppf "stream ended before the task settled"
+  | Poll_timeout _ -> Format.pp_print_string ppf "poll timeout"
+  | Unsupported_capability _ -> Format.pp_print_string ppf "unsupported capability"
+  | Invalid_url _ -> Format.pp_print_string ppf "invalid URL"
+  | Untrusted_endpoint _ -> Format.pp_print_string ppf "untrusted endpoint"
+  | Client_closed -> pp ppf Client_closed
+  | Authentication_failed _ -> Format.pp_print_string ppf "authentication callback failed"
+  | Interaction_failed { cause; _ } -> pp_safe ppf cause
 
 let to_string e = Format.asprintf "%a" pp e

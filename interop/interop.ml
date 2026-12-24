@@ -12,7 +12,7 @@ let xfail name = function
       true
   | _ -> false
 
-let msg prefix text = Message.user ~message_id:(prefix ^ "-" ^ Id_gen.next ()) [ Part.text text ]
+let msg prefix text = Message.user ~message_id:(Message_id.of_string (prefix ^ "-" ^ Id_gen.next ())) [ Part.text text ]
 
 let expect_task name r pred =
   match r with
@@ -43,7 +43,7 @@ let run ?protocol_version ?bindings ~clock ~transport base =
   (match send_message client (msg "tck-message-response" "hi") with
    | Ok (Send_message_response.Message m) ->
        check "SendMessage -> Message" (Message.text m = "Direct message response") (Message.text m)
-   | Ok (Task t) -> check "SendMessage -> Message" false ("got task " ^ t.id)
+   | Ok (Task t) -> check "SendMessage -> Message" false ("got task " ^ Task_id.to_string t.id)
    | Error e when xfail "SendMessage -> Message" e -> ()
    | Error e -> check "SendMessage -> Message" false (Error.to_string e));
 
@@ -75,14 +75,15 @@ let run ?protocol_version ?bindings ~clock ~transport base =
    | Ok (Send_message_response.Task t) when Task.state t = Input_required ->
        check "input-required state" true "";
        let follow = Task.follow_up t [ Part.text "from SFO" ] in
-       let follow = { follow with message_id = Some ("tck-complete-task-" ^ Id_gen.next ()) } in
+       let follow = { follow with message_id = Some (Message_id.of_string ("tck-complete-task-" ^ Id_gen.next ())) } in
        expect_task "follow-up keeps taskId/contextId" (send_message client follow) (fun t' ->
            t'.id = t.id && t'.context_id = t.context_id)
    | Ok _ -> check "input-required state" false "unexpected response"
    | Error e -> check "input-required state" false (Error.to_string e));
 
   (match send_message client (msg "tck-reject-task" "x") with
-   | Error (Error.Rpc_error e) -> check "agent error -> Rpc_error" true (Error.Code.to_string e.code)
+   | Error e when (match Error.cause e with Rpc_error _ -> true | _ -> false) ->
+       check "agent error -> Rpc_error" true (Error.to_string e)
    | Ok (Send_message_response.Task t) ->
        check "agent error -> failed/rejected task" (Task.is_terminal t) (Task_state.to_string t.status.state)
    | r ->
@@ -96,7 +97,7 @@ let run ?protocol_version ?bindings ~clock ~transport base =
        | Error e -> check "GetTask" false (Error.to_string e))
    | _ -> check "GetTask" false "setup failed");
 
-  (match get_task client "does-not-exist" with
+  (match get_task client (Task_id.of_string "does-not-exist") with
    | Error (Error.Rpc_error { code = Task_not_found; _ }) -> check "GetTask unknown -> TaskNotFoundError" true ""
    | Ok _ -> check "GetTask unknown -> TaskNotFoundError" false "found?"
    | Error e -> check "GetTask unknown -> TaskNotFoundError" false (Error.to_string e));
@@ -161,7 +162,7 @@ let run ?protocol_version ?bindings ~clock ~transport base =
   (match send_message client ~configuration:config (msg "test-resubscribe-message-id" "slow") with
    | Ok (Send_message_response.Task t) -> (
        match subscribe_to_task client t.id with
-       | Ok (Outcome.Completed t') -> check "SubscribeToTask -> completed" (t'.id = t.id) t'.id
+       | Ok (Outcome.Completed t') -> check "SubscribeToTask -> completed" (t'.id = t.id) (Task_id.to_string t'.id)
        | Ok o -> check "SubscribeToTask" false (describe o)
        | Error e -> check "SubscribeToTask" false (Error.to_string e))
    | _ -> check "SubscribeToTask" false "setup failed");

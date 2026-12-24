@@ -14,7 +14,7 @@ let get name = function Ok v -> v | Error e -> Alcotest.failf "%s: %s" name e
 
 let test_message_wire_format () =
   let m =
-    Message.user ~message_id:"m-1" ~context_id:"c-1" ~task_id:"t-1"
+    Message.user ~message_id:(Message_id.of_string "m-1") ~context_id:(Context_id.of_string "c-1") ~task_id:(Task_id.of_string "t-1")
       [ Part.text "hi";
         Part.raw ~filename:"a.bin" ~media_type:"application/octet-stream" "\000\001";
         Part.url ~media_type:"image/png" (Uri.of_string "https://example.com/a.png");
@@ -30,7 +30,7 @@ let test_message_wire_format () =
     (Codec_v0_3.message_to_json m)
 
 let test_request_params () =
-  let m = Message.user ~message_id:"m" [ Part.text "x" ] in
+  let m = Message.user ~message_id:(Message_id.of_string "m") [ Part.text "x" ] in
   let req ?configuration () =
     { Send_message_request.tenant = Some "dropped"; message = m; configuration; metadata = None }
   in
@@ -50,9 +50,9 @@ let test_request_params () =
              ~return_immediately:true ()));
   Alcotest.check json "tasks/get"
     (parse {|{"id":"t","historyLength":2}|})
-    (Codec_v0_3.get_task_request_to_json { tenant = Some "x"; id = "t"; history_length = Some 2 });
+    (Codec_v0_3.get_task_request_to_json { tenant = Some "x"; id = (Task_id.of_string "t"); history_length = Some 2 });
   Alcotest.check json "tasks/resubscribe" (parse {|{"id":"t"}|})
-    (Codec_v0_3.subscribe_to_task_request_to_json { tenant = Some "x"; id = "t" })
+    (Codec_v0_3.subscribe_to_task_request_to_json { tenant = Some "x"; id = (Task_id.of_string "t") })
 
 let test_data_part_compat () =
   let p = Part.data ~metadata:[ ("m", `Int 1) ] (`List [ `Int 1; `Int 2 ]) in
@@ -71,19 +71,19 @@ let test_data_part_compat () =
 
 let test_roundtrip () =
   let task =
-    Task.make ~context_id:"c" ~id:"t"
+    Task.make ~context_id:(Context_id.of_string "c") ~id:(Task_id.of_string "t")
       ~artifacts:[ Artifact.make ~artifact_id:"a" ~name:"n" [ Part.text "x"; Part.make (Data (`String "s")) ] ]
-      ~history:[ Message.user ~message_id:"m" [ Part.raw "\255" ] ]
+      ~history:[ Message.user ~message_id:(Message_id.of_string "m") [ Part.raw "\255" ] ]
       ~metadata:[ ("k", `Bool true) ]
-      (Task_status.make ~message:(Message.make ~message_id:"s" ~role:Agent [ Part.text "ok" ])
+      (Task_status.make ~message:(Message.make ~message_id:(Message_id.of_string "s") ~role:Agent [ Part.text "ok" ])
          ~timestamp:(Option.get (Ptime.of_float_s 1.7e9)) Input_required)
   in
   let events =
     [ Stream_response.Task task;
-      Message (Message.make ~message_id:"r" ~role:Agent [ Part.url (Uri.of_string "u") ]);
-      Status_update { task_id = "t"; context_id = Some "c"; status = Task_status.make Working; metadata = None };
+      Message (Message.make ~message_id:(Message_id.of_string "r") ~role:Agent [ Part.url (Uri.of_string "u") ]);
+      Status_update { task_id = (Task_id.of_string "t"); context_id = Some (Context_id.of_string "c"); status = Task_status.make Working; metadata = None };
       Artifact_update
-        { task_id = "t"; context_id = Some "c"; artifact = Artifact.make ~artifact_id:"a" [ Part.text "y" ];
+        { task_id = (Task_id.of_string "t"); context_id = Some (Context_id.of_string "c"); artifact = Artifact.make ~artifact_id:"a" [ Part.text "y" ];
           append = true; last_chunk = true; metadata = Some [ ("x", `Null) ] } ]
   in
   List.iter
@@ -272,10 +272,10 @@ let test_client_unary () =
   Alcotest.(check bool) "no tenant" true (match p with `Assoc kvs -> not (List.mem_assoc "tenant" kvs) | _ -> false);
   Alcotest.(check bool) "kind" true (Test_client.member [ "message"; "kind" ] p = `String "message");
   Alcotest.(check bool) "role" true (Test_client.member [ "message"; "role" ] p = `String "user");
-  let t = ok "get" (get_task client ~history_length:1 "t-1") in
+  let t = ok "get" (get_task client ~history_length:1 (Task_id.of_string "t-1")) in
   Alcotest.(check bool) "completed" true (Task.state t = Completed);
   Alcotest.check json "get params" (parse {|{"id":"t-1","historyLength":1}|}) (params (List.hd rec_.requests));
-  (match cancel_task client "t-1" with
+  (match cancel_task client (Task_id.of_string "t-1") with
    | Error (Error.Rpc_error { code = Task_not_cancelable; _ }) -> ()
    | _ -> Alcotest.fail "expected TaskNotCancelable");
   Alcotest.(check (list string)) "methods" [ "message/send"; "tasks/get"; "tasks/cancel" ]
@@ -328,7 +328,7 @@ let test_client_resubscribe () =
                                     "parts":[{"kind":"text","text":"Where to?"}]}}}|}))) ])
   in
   let client = v03_client ~clock transport in
-  (match ok "resubscribe" (subscribe_to_task client "t-1") with
+  (match ok "resubscribe" (subscribe_to_task client (Task_id.of_string "t-1")) with
    | Outcome.Input_required t -> Alcotest.(check string) "question" "Where to?" (Message.text (Option.get t.status.message))
    | _ -> Alcotest.fail "expected Input_required");
   let req = List.hd rec_.requests in
