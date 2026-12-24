@@ -38,8 +38,8 @@ module Reconnect = struct
   let make ?(max_attempts = 5) ?max_total_attempts ?max_elapsed ?(delay = 1.0)
       ?(max_delay = 30.0) ?(backoff = 2.0) () =
     let negative = Option.fold ~none:false ~some:(fun x -> x < 0.) in
-    if max_attempts < 0 || delay < 0. || backoff < 1. then
-      invalid_arg "Reconnect.make: need max_attempts >= 0, delay >= 0 and backoff >= 1";
+    if max_attempts < 0 || delay < 0. || max_delay < 0. || backoff < 1. then
+      invalid_arg "Reconnect.make: need max_attempts >= 0, delay >= 0, max_delay >= 0 and backoff >= 1";
     if negative (Option.map float_of_int max_total_attempts) || negative max_elapsed then
       invalid_arg "Reconnect.make: need max_total_attempts >= 0 and max_elapsed >= 0";
     { max_attempts; max_total_attempts; max_elapsed; delay; max_delay; backoff }

@@ -25,7 +25,7 @@ let or_else old = function Some _ as x -> x | None -> old
 
 let record t (outcome : Lifecycle.Outcome.t) =
   match outcome with
-  | Message m -> { t with context_id = or_else t.context_id m.context_id }
+  | Message m -> { t with context_id = or_else t.context_id m.context_id; open_task = None }
   | Input_required task | Auth_required task ->
       let context_id = or_else t.context_id task.context_id in
       { t with context_id; open_task = Some { task with context_id } }

@@ -65,13 +65,15 @@ let test_message_outcome () =
   let client, _ = scripted ~clock [] in
   let chat = Conversation.create ~timeout:60. client in
   let waiting = Conversation.record chat (Outcome.Auth_required (task "t-1" Auth_required)) in
-  let after = Conversation.record waiting (Outcome.Message (Message.make ~role:Agent [ Part.text "still waiting" ])) in
+  let new_ctx = Context_id.of_string "ctx-2" in
+  let after = Conversation.record waiting
+      (Outcome.Message (Message.make ~role:Agent ~context_id:new_ctx [ Part.text "answer" ])) in
   let next = Conversation.message after [ Part.text "x" ] in
-  Alcotest.(check bool) "the open task goes on" true (next.task_id = Some (Task_id.of_string "t-1"));
-  Alcotest.(check bool) "context kept" true (next.context_id = Some ctx);
+  Alcotest.(check bool) "the open task is cleared" true (next.task_id = None);
+  Alcotest.(check bool) "context updated" true (next.context_id = Some new_ctx);
   let no_context = Task.make ~id:(Task_id.of_string "t-9") (Task_status.make Input_required) in
   let next = Conversation.message (Conversation.record after (Input_required no_context)) [] in
-  Alcotest.(check bool) "context kept when the task omits it" true (next.context_id = Some ctx)
+  Alcotest.(check bool) "context kept when the task omits it" true (next.context_id = Some new_ctx)
 
 let tests =
   [ ("context and task ids", `Quick, test_turns); ("immutable", `Quick, test_immutable);

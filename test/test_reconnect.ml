@@ -164,7 +164,33 @@ let test_total_limits () =
     (fun make -> match make () with
        | exception Invalid_argument _ -> ()
        | (_ : Reconnect.t) -> Alcotest.fail "expected Invalid_argument")
-    [ (fun () -> Reconnect.make ~max_total_attempts:(-1) ()); (fun () -> Reconnect.make ~max_elapsed:(-1.) ()) ]
+    [ (fun () -> Reconnect.make ~max_total_attempts:(-1) ());
+      (fun () -> Reconnect.make ~max_elapsed:(-1.) ());
+      (fun () -> Reconnect.make ~max_delay:(-1.) ()) ]
+
+let test_reconnect_wakes_after_deadline () =
+  Eio_mock.Backend.run_full @@ fun env ->
+  let clock = env#mono_clock in
+  let transport, rec_ =
+    Mock.transport ~clock (fun req -> Mock.sse_reply [ Mock.Chunk (task req "WORKING") ])
+  in
+  let reconnect = Reconnect.make ~delay:1. ~max_elapsed:2. () in
+  let clock_with_delay =
+    let module Clock = struct
+      type t = Eio_mock.Clock.Mono.t
+      type time = Mtime.t
+      let now = Eio.Time.Mono.now
+      let sleep_until clock time =
+        let delayed = Option.get (Mtime.add_span time (Mtime.Span.of_uint64_ns 2_000_000_000L)) in
+        Eio.Time.Mono.sleep_until clock delayed
+    end in
+    Eio.Resource.T (clock, Eio.Time.Pi.clock (module Clock))
+  in
+  send_streaming_message
+    (create ~clock:clock_with_delay ~transport ~reconnect ~timeout:Float.infinity endpoint)
+    (Message.user_text "go")
+  |> expect_error "deadline exceeded" (function Error.Stream_ended _ -> true | _ -> false);
+  Alcotest.(check int) "no reconnect after deadline" 1 (List.length rec_.requests)
 
 let test_live_stream_not_cut () =
   run @@ fun clock ->
@@ -186,5 +212,6 @@ let tests =
     ("gives up after max_attempts", `Quick, test_gives_up);
     ("productive attempts reset the count", `Quick, test_productive_attempts_reset);
     ("limits on the whole call", `Quick, test_total_limits);
+    ("reconnect wakes after deadline", `Quick, test_reconnect_wakes_after_deadline);
     ("max_elapsed does not cut a stream", `Quick, test_live_stream_not_cut);
     ("not resumed", `Quick, test_not_resumed) ]

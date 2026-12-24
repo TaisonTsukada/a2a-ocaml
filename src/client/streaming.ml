@@ -150,12 +150,14 @@ let run t ?tenant ~accumulate (op : _ Op.t) req ~on_event :
             m "stream for task %a interrupted (%a); reconnecting in %gs (%d/%d)" Task_id.pp task_id
               Error.pp_safe e wait (n + 1) policy.max_attempts);
         Eio.Time.Mono.sleep t.clock wait;
-        let result, progressed = resume task_id in
-        let n, delay =
-          if progressed then (0, policy.delay)
-          else (n + 1, Float.min policy.max_delay (delay *. policy.backoff))
-        in
-        retry ~attempt:n ~total:(total + 1) ~delay result
+        if allowed ~n ~total ~wait:0. then (
+          let result, progressed = resume task_id in
+          let n, delay =
+            if progressed then (0, policy.delay)
+            else (n + 1, Float.min policy.max_delay (delay *. policy.backoff))
+          in
+          retry ~attempt:n ~total:(total + 1) ~delay result)
+        else result
     | _ -> result
   in
   retry ~attempt:0 ~total:0 ~delay:policy.delay (attempt t op req ~st ~on_event)

@@ -34,7 +34,7 @@ val context_id : t -> Context_id.t option
 
 val open_task : t -> Task.t option
 (** The task waiting for input or authorization, which the next message
-    continues. A direct [Message] answer leaves it open. *)
+    continues. A direct [Message] answer clears the open task. *)
 
 (** {1 Other ways of sending}
 
