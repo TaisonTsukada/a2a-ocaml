@@ -18,6 +18,9 @@
 - `Error.delivery_state`, `Error.message_id`, `Error.cause` and
   `Conversation.resume` preserve and recover accepted interactions.
 - Connection pools bound active requests and total idle connections.
+- `Transport.direct` and pooled transports try alternative resolved TCP
+  addresses before sending a request (e.g. IPv6 then IPv4). Use
+  `Transport.cohttp` explicitly for configured upstream proxies.
 - Scoped clients report `Client_closed` after their owning switch ends.
   Released event streams return end-of-stream even when a reader outlives their switch.
 - `Push_notification.create`, `get`, `list` and `delete`. The

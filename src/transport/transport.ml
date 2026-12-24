@@ -62,6 +62,33 @@ let cohttp ?(https : https option) net : t =
     let resp, body = call client ~sw req in
     response resp (body :> Eio.Flow.source_ty Eio.Resource.t)
 
+let tcp_connection ~name ~sw ~https net uri =
+  require_http_url uri;
+  let scheme = Option.get (Uri.scheme uri) in
+  let host = Option.get (Uri.host uri) in
+  let port = Option.value (Uri.port uri) ~default:(if scheme = "https" then 443 else 80) in
+  if scheme = "https" && Option.is_none https then no_tls name;
+  let rec connect = function
+    | [] -> failwith "failed to resolve hostname"
+    | addr :: rest -> (
+        match Eio.Net.connect ~sw net addr with
+        | socket -> (socket :> connection)
+        | exception Eio.Io _ when rest <> [] -> connect rest)
+  in
+  let socket = connect (Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host) in
+  match scheme, https with
+  | "https", Some wrap -> (
+      match wrap uri socket with
+      | conn -> conn
+      | exception e -> (try Eio.Resource.close socket with _ -> ()); raise e)
+  | _ -> socket
+
+let direct ?https net : t =
+  let client = Cohttp_eio.Client.make_generic (fun ~sw uri -> tcp_connection ~name:"direct" ~sw ~https net uri) in
+  fun ~sw req ->
+    let resp, body = call client ~sw req in
+    response resp (body :> Eio.Flow.source_ty Eio.Resource.t)
+
 module Tracked_body = struct
   type t = { inner : Eio.Flow.source_ty Eio.Resource.t; on_eof : unit -> unit }
 
@@ -177,24 +204,7 @@ let pooled ?(https : https option) ?(max_idle_per_host = 8) ?(idle_timeout = 30.
         | () -> ()
         | exception _ -> finish (); close conn
   in
-  let connect uri =
-    let scheme, host, port = key uri in
-    let addr =
-      match Eio.Net.getaddrinfo_stream ~service:(string_of_int port) net host with
-      | a :: _ -> a
-      | [] -> failwith "failed to resolve hostname"  (* as cohttp-eio's client *)
-    in
-    let socket = (Eio.Net.connect ~sw:pool_sw net addr :> connection) in
-    match (scheme, https) with
-    | "https", Some wrap -> (
-        match wrap uri socket with
-        | conn -> conn
-        | exception e -> close socket; raise e)
-    | "https", None ->
-        close socket;
-        no_tls "pooled"
-    | _ -> socket
-  in
+  let connect uri = tcp_connection ~name:"pooled" ~sw:pool_sw ~https net uri in
   fun ~sw req ->
     require_http_url req.uri;
     Eio.Switch.check pool_sw;

@@ -47,6 +47,11 @@ val cohttp : ?https:https -> _ Eio.Net.t -> t
 (** Without [https], [https://] URLs fail. A new connection per request, closed when the request's switch is
     released. Honours [Cohttp_eio.Client.set_proxies]. *)
 
+val direct : ?https:https -> _ Eio.Net.t -> t
+(** A new connection per request, trying all resolved TCP addresses before
+    giving up. TLS failures and failures after request transmission never
+    cause a new connection attempt. Uses the endpoint directly, without proxies. *)
+
 val pooled :
   ?https:https ->
   ?max_idle_per_host:int ->

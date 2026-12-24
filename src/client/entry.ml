@@ -24,7 +24,7 @@ let connect_env ?sw ?config ?auth ?card_auth ?card_headers ?headers ?extensions 
   let clock = Eio.Stdenv.mono_clock env and net = Eio.Stdenv.net env in
   let transport =
     match sw with
-    | None -> Transport.cohttp ~https net
+    | None -> Transport.direct ~https net
     | Some sw -> Transport.pooled ~https ~sw ~clock net
   in
   connect_url ?scope:sw ?config ?auth ?card_auth ?card_headers ?headers ?extensions ?timeout ?stream_idle_timeout

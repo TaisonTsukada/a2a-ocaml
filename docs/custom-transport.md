@@ -20,7 +20,7 @@ let connect_traced env url =
   connect ~clock:(Eio.Stdenv.mono_clock env) ~transport (Uri.of_string url)
 ```
 
-`Transport.cohttp` opens a connection per request; `Transport.pooled` [reuses them](production.md#connection-reuse). `~https` wraps connections in TLS. Without it, `https://` URLs fail with a `Transport_error`.
+`Transport.direct` opens a connection per request and tries all resolved addresses. `Transport.cohttp` provides the upstream cohttp client, including its proxy options; `Transport.pooled` [reuses them](production.md#connection-reuse). `~https` wraps connections in TLS. Without it, `https://` URLs fail with a `Transport_error`.
 
 ## TLS
 

@@ -88,7 +88,7 @@ val connect_env :
 
     @param sw keep connections alive between requests, until [sw] finishes
       ({!Transport.pooled}). By default each request opens its own
-      ({!Transport.cohttp}). *)
+      ({!Transport.direct}). *)
 
 (** The URL must start with [http://] or [https://] and name a host;
     otherwise these functions return [Error (Invalid_url _)]. *)

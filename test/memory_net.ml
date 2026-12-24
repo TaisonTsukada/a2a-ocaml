@@ -92,6 +92,7 @@ let socket ~sw s : Socket.tag Eio.Net.stream_socket_ty Eio.Resource.t =
 type network = {
   listeners : (int, listener) Hashtbl.t;
   mutable next_port : int;
+  resolve : int -> Eio.Net.Sockaddr.t list;
 }
 
 and listener = {
@@ -160,14 +161,15 @@ module Network = struct
   let datagram_socket _ ~reuse_addr:_ ~reuse_port:_ ~sw:_ _ =
     invalid_arg "Memory_net: datagram sockets are not supported"
 
-  let getaddrinfo _ ~service _host =
+  let getaddrinfo net ~service _host =
     let port = match service with "http" -> 80 | "https" -> 443 | s -> int_of_string s in
-    [ `Tcp (Eio.Net.Ipaddr.V4.loopback, port) ]
+    net.resolve port
 
   let getnameinfo _ _ = ("localhost", "")
 end
 
 let network_handler = Eio.Net.Pi.network (module Network)
 
-let create () : Socket.tag Eio.Net.ty Eio.Resource.t =
-  Eio.Resource.T ({ listeners = Hashtbl.create 8; next_port = 40000 }, network_handler)
+let create ?(resolve = fun port -> [ `Tcp (Eio.Net.Ipaddr.V4.loopback, port) ]) ()
+    : Socket.tag Eio.Net.ty Eio.Resource.t =
+  Eio.Resource.T ({ listeners = Hashtbl.create 8; next_port = 40000; resolve }, network_handler)

@@ -157,7 +157,7 @@ These choices follow the official SDKs:
 | `Conversation` | Several turns with one agent |
 | `Push_notification` | Webhooks for task updates |
 | `Task_id`, `Context_id`, `Message_id` | Identifiers |
-| `Transport` | HTTP abstraction, the cohttp-eio implementations (`cohttp`, `pooled`) and `system_tls` |
+| `Transport` | HTTP abstraction, the cohttp-eio implementations (`direct`, `cohttp`, `pooled`) and `system_tls` |
 | `Lifecycle` | `Outcome` classification and folding stream events into a task |
 | `Error` | Error type and A2A error codes |
 | `A2a_client_testing` | Scripted agent for tests (library `a2a-client.testing`) |

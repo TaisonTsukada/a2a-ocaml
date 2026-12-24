@@ -51,6 +51,26 @@ jobs:
           opam install . --deps-only --with-test --with-doc -y
       - run: opam exec -- dune build @all @doc
       - run: opam exec -- dune runtest
+      - name: Run the quick start against the example agent
+        run: |
+          _build/default/examples/echo_agent.exe >"$RUNNER_TEMP/echo-agent.log" 2>&1 &
+          agent_pid=$!
+          trap 'kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if ! kill -0 "$agent_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/echo-agent.log"
+              exit 1
+            fi
+            if curl --silent --fail --max-time 1 http://localhost:9999/.well-known/agent-card.json >/dev/null; then
+              result=$(_build/default/examples/quick_start.exe 2>&1)
+              echo "$result"
+              test "$result" = 'You said: Hello'
+              exit
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/echo-agent.log"
+          exit 1
       - run: opam lint a2a-client.opam
 
   interop:

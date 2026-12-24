@@ -59,7 +59,7 @@ let in_cluster f =
 - **Expiry:** idle connections older than `idle_timeout` are closed at the next request.
 - **Limits:** `Transport.pooled` defaults to 8 idle connections per origin, 64 total idle connections, and 64 concurrent requests. Additional requests wait within their timeout. At most 64 abandoned bodies can drain in the background; excess ones are closed. Idle connections expire after 30 seconds.
 - **Stale connections:** read-only operations can retry once on a new connection. Updates, including sending messages, are never repeated after an ambiguous failure.
-- Proxies (`Cohttp_eio.Client.set_proxies`) apply to `Transport.cohttp` only.
+- Direct transports used by the entry points try all resolved TCP addresses before giving up. To use proxies configured through `Cohttp_eio.Client.set_proxies`, explicitly select `Transport.cohttp` with the low-level `connect` API.
 
 ## Embedding in an existing service
 

@@ -192,10 +192,27 @@ let test_idle_limit () =
   send first;
   Alcotest.(check int) "only one origin retained" 3 (List.length !peers)
 
+let test_address_fallback () =
+  Eio_main.run @@ fun env ->
+  let clock = Eio.Stdenv.mono_clock env in
+  let resolve port =
+    [ `Tcp (Eio.Net.Ipaddr.V4.loopback, port + 1000);
+      `Tcp (Eio.Net.Ipaddr.V4.loopback, port) ]
+  in
+  let net = Memory_net.create ~resolve () in
+  Eio.Switch.run @@ fun sw ->
+  let peers = ref [] in
+  let port = Test_http.serve ~sw net (handler ~clock ~peers) in
+  let endpoint = Uri.of_string (Printf.sprintf "http://agent.test:%d/rpc" port) in
+  send (create ~clock ~transport:(Transport.direct net) endpoint);
+  send (create ~clock ~transport:(Transport.pooled ~sw ~clock net) endpoint);
+  Alcotest.(check int) "both transports find reachable address" 2 (List.length !peers)
+
 let tests =
   [ ("keep-alive reuse", `Quick, test_reuse);
     ("connections that are not reused", `Quick, test_not_reused);
     ("stale pooled connection", `Quick, test_stale_connection);
     ("drain a large remainder", `Quick, test_drain_large_remainder);
     ("active connection limit", `Quick, test_active_limit);
-    ("total idle connection limit", `Quick, test_idle_limit) ]
+    ("total idle connection limit", `Quick, test_idle_limit);
+    ("fallback across resolved addresses", `Quick, test_address_fallback) ]
