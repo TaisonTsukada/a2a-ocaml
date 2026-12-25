@@ -1,4 +1,4 @@
-## Unreleased
+## 0.5.0
 
 - `with_client url f` connects and calls `f` without any Eio code;
   `Runtime` does the same for several agents, and `connect_env env url`
