@@ -36,9 +36,10 @@ let test_runtime () =
   Alcotest.(check (list int)) "results in order" [ 1; 2; 3 ]
     (Runtime.run (fun rt ->
          Runtime.all rt [ (fun () -> Eio.Fiber.yield (); 1); (fun () -> 2); (fun () -> 3) ]));
-  (* Port 1 of the loopback interface: nothing listens there. *)
-  match with_client ~timeout:5. "http://127.0.0.1:1" (fun _ -> Ok ()) with
-  | Error (Error.Transport_error _) -> ()
+  (* A closed TCP port can time out instead of refusing a connection. *)
+  let auth = Auth.dynamic (fun () -> failwith "credentials unavailable") in
+  match with_client ~auth "http://agent.test" (fun _ -> Ok ()) with
+  | Error (Error.Authentication_failed _) -> ()
   | Ok () -> Alcotest.fail "expected an error"
   | Error e -> Alcotest.fail (Error.to_string e)
 
