@@ -58,7 +58,7 @@ open A2a_client
 
 let () =
   match
-    with_client "http://localhost:9999" @@ fun client ->
+    with_client "http://127.0.0.1:9999" @@ fun client ->
     send_text_and_wait client ~timeout:60. "Hello"
   with
   | Ok (Message m) -> print_endline (Message.text m)
@@ -169,12 +169,12 @@ The API reference is generated from the `.mli` files with `dune build @doc`.
 [`examples/quick_start.ml`](examples/quick_start.ml) is the program above, and [`examples/echo_agent.ml`](examples/echo_agent.ml) an agent to run it against. [`examples/a2a_cli.ml`](examples/a2a_cli.ml) is a small command-line client:
 
 ```sh
-dune exec examples/a2a_cli.exe -- http://localhost:9999 send   "Hello"
-dune exec examples/a2a_cli.exe -- http://localhost:9999 wait   "Research this company"
-dune exec examples/a2a_cli.exe -- http://localhost:9999 stream "Write a report"
-dune exec examples/a2a_cli.exe -- http://localhost:9999 get    TASK_ID
-A2A_TOKEN=... dune exec examples/a2a_cli.exe -- http://localhost:9999 cancel TASK_ID
-dune exec examples/a2a_cli.exe -- http://localhost:9999 list   CONTEXT_ID   # or - for all
+dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 send   "Hello"
+dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 wait   "Research this company"
+dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 stream "Write a report"
+dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 get    TASK_ID
+A2A_TOKEN=... dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 cancel TASK_ID
+dune exec examples/a2a_cli.exe -- http://127.0.0.1:9999 list   CONTEXT_ID   # or - for all
 ```
 
 ## Limitations

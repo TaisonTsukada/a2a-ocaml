@@ -2,6 +2,8 @@
 
 - Make the entry-point error propagation test portable across Windows and Unix
   by using a deterministic authentication failure.
+- Use the IPv4 loopback address in the echo agent and quick-start examples
+  to match the listening socket on every platform.
 - Run Linux build and unit tests on pull requests, broader tests on main,
   and cross-platform package and interoperability tests for releases.
 
