@@ -1,85 +1,87 @@
 name: CI
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Validation scope
+        type: choice
+        options: [full, release]
+        default: full
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    name: Test (${{ matrix.os }}, OCaml ${{ matrix.ocaml }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+  linux:
+    name: Linux build and unit tests
+    uses: ./.github/workflows/test.yml
+    with:
+      runner: ubuntu-latest
+      full: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') }}
+      release: ${{ startsWith(github.ref, 'refs/tags/v') || startsWith(github.head_ref, 'release/') || inputs.scope == 'release' }}
+
+  extended:
+    name: Extended tests (${{ matrix.runner }}, OCaml ${{ matrix.compiler }})
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            ocaml: '5.2'
+          - runner: ubuntu-latest
+            compiler: '5.2'
             minimum: true
-          - os: ubuntu-latest
-            ocaml: '5'
+          - runner: macos-latest
+            compiler: '5'
             minimum: false
-          - os: macos-latest
-            ocaml: '5'
-            minimum: false
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ matrix.ocaml }}
-      - name: Install dependencies
-        if: ${{ !matrix.minimum }}
-        run: opam install . --deps-only --with-test --with-doc -y
-      - name: Install minimum supported dependencies
-        if: matrix.minimum
-        run: |
-          for package in \
-            eio.1.6 eio_main.1.6 cstruct.6.0.1 \
-            cohttp.6.2.1 cohttp-eio.6.2.1 http.6.2.1 \
-            uri.4.0.0 yojson.3.0.0 base64.3.3.0 ptime.1.2.0 \
-            uuidm.0.9.10 logs.0.7.0 mtime.2.1.0 \
-            tls.2.1.1 tls-eio.2.1.1 ca-certs.1.0.1 \
-            mirage-crypto-rng.1.2.0 x509.1.0.6 domain-name.0.4.1 ipaddr.5.6.0 \
-            qcheck-core.0.91 qcheck-alcotest.0.91
-          do
-            opam pin add --no-action --yes --kind=version "${package%%.*}" "${package#*.}"
-          done
-          opam install . --deps-only --with-test --with-doc -y
-      - run: opam exec -- dune build @all @doc
-      - run: opam exec -- dune runtest
-      - name: Run the quick start against the example agent
-        run: |
-          _build/default/examples/echo_agent.exe >"$RUNNER_TEMP/echo-agent.log" 2>&1 &
-          agent_pid=$!
-          trap 'kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 30); do
-            if ! kill -0 "$agent_pid" 2>/dev/null; then
-              cat "$RUNNER_TEMP/echo-agent.log"
-              exit 1
-            fi
-            if curl --silent --fail --max-time 1 http://localhost:9999/.well-known/agent-card.json >/dev/null; then
-              result=$(_build/default/examples/quick_start.exe 2>&1)
-              echo "$result"
-              test "$result" = 'You said: Hello'
-              exit
-            fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/echo-agent.log"
-          exit 1
-      - run: opam lint a2a-client.opam
+    uses: ./.github/workflows/test.yml
+    with:
+      runner: ${{ matrix.runner }}
+      compiler: ${{ matrix.compiler }}
+      minimum: ${{ matrix.minimum }}
+      release: ${{ startsWith(github.ref, 'refs/tags/v') || startsWith(github.head_ref, 'release/') || inputs.scope == 'release' }}
 
-  interop:
-    name: Interop (SDK ${{ matrix.sdk }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  release-platforms:
+    name: Release tests (${{ matrix.name }})
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || startsWith(github.head_ref, 'release/') || inputs.scope == 'release' }}
     strategy:
       fail-fast: false
       matrix:
+        include:
+          - name: Linux arm64
+            runner: ubuntu-24.04-arm
+          - name: macOS Intel
+            runner: macos-15-intel
+          - name: Windows Cygwin
+            runner: windows-latest
+            windows_environment: cygwin
+          - name: Windows MSYS2
+            runner: windows-latest
+            windows_environment: msys2
+    uses: ./.github/workflows/test.yml
+    with:
+      runner: ${{ matrix.runner }}
+      windows_environment: ${{ matrix.windows_environment || 'cygwin' }}
+      release: true
+
+  interop:
+    name: Interop (${{ matrix.runner }}, SDK ${{ matrix.sdk }})
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || startsWith(github.head_ref, 'release/') || inputs.scope == 'release') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
+        sdk: ['1.4.1', '0.3.25']
         include:
           - sdk: '1.4.1'
             protocol: v1
@@ -94,5 +96,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: opam install . --deps-only -y
-      - run: pip install "a2a-sdk[http-server]==${{ matrix.sdk }}" uvicorn
-      - run: opam exec -- bash interop/run.sh "${{ matrix.protocol }}"
+      - run: python -m pip install "a2a-sdk[http-server]==${{ matrix.sdk }}" uvicorn
+      - run: opam exec -- python interop/run.py "${{ matrix.protocol }}"
