@@ -2,7 +2,7 @@ open A2a_client
 
 let () =
   match
-    with_client "http://localhost:9999" @@ fun client ->
+    with_client "http://127.0.0.1:9999" @@ fun client ->
     send_text_and_wait client ~timeout:60. "Hello"
   with
   | Ok (Message m) -> print_endline (Message.text m)

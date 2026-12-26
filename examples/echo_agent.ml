@@ -14,7 +14,7 @@ let card port : Yojson.Safe.t =
       ("supportedInterfaces",
         `List
           [ `Assoc
-              [ ("url", `String (Printf.sprintf "http://localhost:%d/" port));
+              [ ("url", `String (Printf.sprintf "http://127.0.0.1:%d/" port));
                 ("protocolBinding", `String "JSONRPC"); ("protocolVersion", `String "1.0") ] ]);
       ("capabilities", `Assoc [ ("streaming", `Bool true) ]);
       ("defaultInputModes", strings [ "text/plain" ]); ("defaultOutputModes", strings [ "text/plain" ]);
@@ -60,6 +60,6 @@ let () =
   Eio.Switch.run @@ fun sw ->
   let address = `Tcp (Eio.Net.Ipaddr.V4.loopback, port) in
   let socket = Eio.Net.listen ~sw ~backlog:16 ~reuse_addr:true (Eio.Stdenv.net env) address in
-  Printf.printf "Echo agent on http://localhost:%d\n%!" port;
+  Printf.printf "Echo agent on http://127.0.0.1:%d\n%!" port;
   Cohttp_eio.Server.run socket (Cohttp_eio.Server.make ~callback ())
     ~on_error:(fun e -> prerr_endline (Printexc.to_string e))

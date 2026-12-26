@@ -48,7 +48,7 @@ let ask_both question =
     | Error e -> Error e
     | Ok client -> send_text_and_wait client ~timeout:60. question
   in
-  Runtime.all runtime [ ask "http://localhost:9999"; ask "http://localhost:9998" ]
+  Runtime.all runtime [ ask "http://127.0.0.1:9999"; ask "http://127.0.0.1:9998" ]
 ```
 
 `Runtime.all` runs the functions concurrently and returns their results in order.
