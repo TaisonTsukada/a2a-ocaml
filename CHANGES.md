@@ -1,3 +1,10 @@
+## 0.5.1
+
+- Make the entry-point error propagation test portable across Windows and Unix
+  by using a deterministic authentication failure.
+- Run Linux build and unit tests on pull requests, broader tests on main,
+  and cross-platform package and interoperability tests for releases.
+
 ## 0.5.0
 
 - `with_client url f` connects and calls `f` without any Eio code;
